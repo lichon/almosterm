@@ -22,18 +22,24 @@ import { writeTerm } from '../utils';
  * Output is streamed in real-time to the terminal.
  */
 export const npm = defineCommand('npm', async (args, ctx) => {
-  if (args.length === 0) {
+  // Support -g (global) flag: install packages into / (root) instead of cwd
+  const hasGlobalFlag = args.includes('-g');
+  const effectiveArgs = args.filter(a => a !== '-g');
+
+  if (effectiveArgs.length === 0) {
     return { stdout: '', stderr: 'npm: missing command\nUsage: npm <command> [args...]\n', exitCode: 1 };
   }
 
-  const subcommand = args[0];
-  const rest = args.slice(1);
+  const subcommand = effectiveArgs[0];
+  const rest = effectiveArgs.slice(1);
   const container = getContainer();
   const vfs = getVfs();
   const store = useVfsStore.getState();
   const npmRegistry = store.npmRegistry;
   const hasCurlProxy = store.capabilities.includes('curl-proxy');
-  const pm = new PackageManager(vfs, { cwd: ctx.cwd, registry: npmRegistry });
+  // When -g is set, install to / (root) instead of the current directory
+  const installCwd = hasGlobalFlag ? '/' : ctx.cwd;
+  const pm = new PackageManager(vfs, { cwd: installCwd, registry: npmRegistry });
 
   // ---- install / i ----
   if (subcommand === 'install' || subcommand === 'i') {
@@ -44,7 +50,7 @@ export const npm = defineCommand('npm', async (args, ctx) => {
 
         if (isTarballUrl(pkgSpec)) {
           // Install from HTTPS tarball URL directly
-          const pkgName = await installFromTarballUrl(pkgSpec, vfs, ctx.cwd, hasCurlProxy, {
+          const pkgName = await installFromTarballUrl(pkgSpec, vfs, installCwd, hasCurlProxy, {
             onProgress: (msg) => writeTerm(`  ${msg}\r\n`),
           });
           writeTerm(`npm: installed ${pkgName} from tarball\r\n`);
