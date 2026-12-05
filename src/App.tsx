@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InstanceStats } from 'unkernel/web';
 import { Terminal, type TerminalApi } from './components/Terminal';
 import { BootScreen } from './components/BootScreen';
 import { StatusBar, type GuestState } from './components/StatusBar';
 import { bootGuest, type Guest } from './vm/session';
+import { LocalInput } from './vm/localCommands';
 import './styles/terminal.css';
 
 const App: React.FC = () => {
@@ -105,6 +106,20 @@ const App: React.FC = () => {
     void guest.wipe();
   }, []);
 
+  // Lines like `#reload` are handled here and never reach the guest.
+  const localInput = useMemo(
+    () =>
+      terminal
+        ? new LocalInput({
+            echo: (text) => terminal.write(text),
+            screen: () => terminal.readScreen(),
+            reload: handleReboot,
+            notify,
+          })
+        : null,
+    [terminal, handleReboot, notify],
+  );
+
   const handleDropFile = useCallback(
     async (file: File) => {
       const guest = guestRef.current;
@@ -121,8 +136,12 @@ const App: React.FC = () => {
         <Terminal
           onInput={(data) => {
             const guest = guestRef.current;
-            if (guest) guest.write(data);
-            else typedEarly.current += data;
+            if (!guest || !localInput) {
+              typedEarly.current += data;
+              return;
+            }
+            const forwarded = localInput.handle(data);
+            if (forwarded) guest.write(forwarded);
           }}
           onResize={(cols, rows) => {
             sizeRef.current = { cols, rows };

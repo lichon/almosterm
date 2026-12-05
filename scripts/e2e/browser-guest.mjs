@@ -47,6 +47,16 @@ try {
     await app.waitForScreen('net-ok', 20_000);
   });
 
+  await attempt('local commands never reach the guest', async () => {
+    await app.type('#bogus\n');
+    await app.waitForScreen("unknown local command 'bogus'", BOOT_BUDGET_MS);
+    await app.type('#help\n');
+    await app.waitForScreen('#reload', BOOT_BUDGET_MS);
+    await app.type('#tts local command spoken\n');
+    await app.type('echo guest-still-alive\n');
+    await app.waitForScreen('guest-still-alive', BOOT_BUDGET_MS);
+  });
+
   check('no page errors', app.pageErrors.length === 0, app.pageErrors.join(' | ').slice(0, 300));
 } finally {
   await app.close();

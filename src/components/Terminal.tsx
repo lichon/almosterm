@@ -8,6 +8,8 @@ import 'xterm/css/xterm.css';
 export interface TerminalApi {
   write(data: string | Uint8Array): void;
   clear(): void;
+  /** The rows currently on screen, as plain text. */
+  readScreen(): string;
 }
 
 interface TerminalProps {
@@ -109,6 +111,19 @@ export const Terminal: React.FC<TerminalProps> = (props) => {
             term.clear();
           } catch {
             // terminal disposed
+          }
+        },
+        readScreen: () => {
+          try {
+            const buffer = term.buffer.active;
+            const lines: string[] = [];
+            for (let row = 0; row < term.rows; row++) {
+              const line = buffer.getLine(buffer.viewportY + row);
+              if (line) lines.push(line.translateToString(true));
+            }
+            return lines.join('\n').trim();
+          } catch {
+            return '';
           }
         },
       });

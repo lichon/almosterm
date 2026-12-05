@@ -24,9 +24,22 @@ on a pty that [xterm.js](https://xtermjs.org/) is wired straight into.
 - **Sized at boot** — 4 CPUs and 1 GiB by default, `?cpus=8&mem=2g` to change
   (shown in the status bar)
 - **xterm.js ergonomics** — fit on resize (SIGWINCH), copy on select, clickable links
+- **Local commands** — a `#` at the prompt is handled by the page, not the guest:
+  `#reload` reloads, `#tts [text]` reads text (or the screen) aloud, `#help` lists them
 
 Only the userland is emulated: unmodified aarch64 Linux binaries run on a CPU
 model linked into the kernel.
+
+## Local commands
+
+Typed at the start of a fresh prompt, `#` opens a line the guest never sees.
+Ctrl+C drops it, backspace over the `#` leaves it.
+
+| Command | Does |
+| --- | --- |
+| `#help` | List the local commands |
+| `#reload` | Shut the guest down cleanly (disks flushed) and reload the page |
+| `#tts [text]` | Speak `text` with the browser's speech synthesis, or the visible screen when no text is given |
 
 ## Requirements
 
@@ -99,6 +112,8 @@ xterm.js ──keys──▶ pty.write()                 src/components/Terminal
   streams bytes, handles resize, shutdown, disk reset
 - `src/components/Terminal.tsx` — xterm.js ↔ pty; no line editing here, the
   shell owns the prompt
+- `src/vm/localCommands.ts` — `#reload`, `#tts`, `#help`: input lines the page
+  handles instead of forwarding to the guest
 - `src/App.tsx` — boot state machine, drag & drop, uptime counters
 - `worker/index.ts` — serves the built assets; the app itself is a static SPA
 
