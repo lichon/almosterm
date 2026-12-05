@@ -12,10 +12,12 @@ export interface RoomSettings {
   room: string;
   /** Speak each arriving message with the browser's speech synthesis. */
   tts: boolean;
+  /** Show each arriving message as a toast over the terminal. */
+  toast: boolean;
 }
 
 /** The names `#config` accepts, in the order it prints them. */
-export const ROOM_FIELDS = ['supabase-url', 'supabase-key', 'supabase-room', 'tts'] as const;
+export const ROOM_FIELDS = ['supabase-url', 'supabase-key', 'supabase-room', 'tts', 'toast'] as const;
 export type RoomField = (typeof ROOM_FIELDS)[number];
 
 const STORAGE_KEY = 'almosterm.room';
@@ -25,6 +27,7 @@ const PROPERTY: Record<RoomField, keyof RoomSettings> = {
   'supabase-key': 'key',
   'supabase-room': 'room',
   tts: 'tts',
+  toast: 'toast',
 };
 
 /** `ref.supabase.co` or a pasted channel id both become the values the SDK wants. */
@@ -45,6 +48,7 @@ const DEFAULTS: RoomSettings = {
   key: (import.meta.env.VITE_SUPABASE_KEY ?? '').trim(),
   room: normalizeRoom(import.meta.env.VITE_SUPABASE_ROOM ?? ''),
   tts: false,
+  toast: true,
 };
 
 /** The broadcast channel shared with bark-android and the desktop client. */
@@ -72,6 +76,7 @@ export function loadRoomSettings(): RoomSettings {
         key: saved.key ?? DEFAULTS.key,
         room: saved.room ?? DEFAULTS.room,
         tts: saved.tts ?? DEFAULTS.tts,
+        toast: saved.toast ?? DEFAULTS.toast,
       };
     }
   } catch {
@@ -92,7 +97,8 @@ export function saveRoomSettings(settings: RoomSettings): void {
 export function describeRoomField(field: RoomField, settings: RoomSettings): string {
   switch (field) {
     case 'tts':
-      return settings.tts ? 'on' : 'off';
+    case 'toast':
+      return settings[PROPERTY[field]] ? 'on' : 'off';
     case 'supabase-url':
       return settings.url || '(unset)';
     case 'supabase-key':
@@ -105,7 +111,7 @@ export function describeRoomField(field: RoomField, settings: RoomSettings): str
 /**
  * Set one field from `#config`. `default` clears it, so the room can be left
  * without losing the other values. Returns null when the value is not accepted
- * (only `tts` can reject one).
+ * (only the on/off switches can reject one).
  */
 export function applyRoomField(
   settings: RoomSettings,
@@ -114,9 +120,10 @@ export function applyRoomField(
 ): RoomSettings | null {
   const text = raw.trim();
   const cleared = text === '' || text.toLowerCase() === 'default';
-  if (field === 'tts') {
-    const on = cleared ? false : parseSwitch(text);
-    return on === null ? null : { ...settings, tts: on };
+  if (field === 'tts' || field === 'toast') {
+    if (cleared) return { ...settings, [PROPERTY[field]]: DEFAULTS[PROPERTY[field]] };
+    const on = parseSwitch(text);
+    return on === null ? null : { ...settings, [PROPERTY[field]]: on };
   }
   const value = cleared
     ? ''

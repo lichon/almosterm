@@ -38,6 +38,9 @@ const App: React.FC = () => {
   /** Read by the room handler, which must not be rebuilt when speech is toggled. */
   const ttsRef = useRef(room.tts);
   ttsRef.current = room.tts;
+  /** Same, for the toast switch. */
+  const toastRef = useRef(room.toast);
+  toastRef.current = room.toast;
   /** Keystrokes typed before the shell is up, delivered as soon as it is. */
   const typedEarly = useRef('');
   const sizeRef = useRef({ cols: 80, rows: 24 });
@@ -113,8 +116,9 @@ const App: React.FC = () => {
     const session = new RoomSession(room, {
       onState: setRoomState,
       onMessage: (message) => {
-        setRoomMessage(message);
-        if (ttsRef.current) speak([message.title, message.text].filter(Boolean).join('. '));
+        if (toastRef.current) setRoomMessage(message);
+        // The title is the sender or a bark headline: the body is what to hear.
+        if (ttsRef.current) speak(message.text);
       },
     });
     session.start();
@@ -123,7 +127,7 @@ const App: React.FC = () => {
       roomSession.current = null;
       session.stop();
     };
-    // Only the connection fields rejoin; toggling `tts` leaves the room joined.
+    // Only the connection fields rejoin; toggling `tts` or `toast` leaves the room joined.
   }, [room.url, room.key, room.room]);
 
   // A room message stays on screen for a few seconds, or until it is clicked.

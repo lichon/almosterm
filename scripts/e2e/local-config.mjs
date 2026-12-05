@@ -32,12 +32,16 @@ try {
   await app.waitForScreen('tts takes on or off', BOOT_BUDGET_MS);
   check('#config replays a bad value instead of storing it', true);
 
+  await app.type('#config toast off\n');
+  await app.waitForScreen('toast = off', BOOT_BUDGET_MS);
+  check('#config turns the message toast off', true);
+
   await app.type('#config\n');
   await app.waitForScreen('supabase-url', BOOT_BUDGET_MS);
   const listing = await app.screen();
   check(
     '#config lists every setting',
-    ['supabase-url', 'supabase-key', 'supabase-room', 'tts', 'room'].every((field) =>
+    ['supabase-url', 'supabase-key', 'supabase-room', 'tts', 'toast', 'room'].every((field) =>
       listing.includes(field),
     ),
     listing.split('\n').filter(Boolean).slice(-6).join(' | ').slice(0, 200),
@@ -45,8 +49,9 @@ try {
 
   const saved = await stored();
   check(
-    'the room and its speech flag are persisted',
-    (saved?.includes('alerts') && saved?.includes('"tts":true')) ?? false,
+    'the room, its speech flag and its toast flag are persisted',
+    (saved?.includes('alerts') && saved?.includes('"tts":true') && saved?.includes('"toast":false')) ??
+      false,
     String(saved).slice(0, 120),
   );
 

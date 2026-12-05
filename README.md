@@ -50,20 +50,22 @@ Ctrl+C drops it, backspace over the `#` leaves it.
 `room:<name>:messages`, carrying `{id, type, content, timestamp, sender}`
 frames — and shows each arriving message as a toast over the terminal (the
 shell's own line is left untouched, so nothing is typed into the guest).
-`#config tts on` also reads each message aloud (title, then body):
+`#config tts on` also reads each message's body aloud — never its title, which
+is only the sender or a bark headline.
 
 ```
 #config supabase-url https://<project-ref>.supabase.co
 #config supabase-key <anon or sb_publishable_… key>
 #config supabase-room alerts
 #config tts on                     # speak arriving messages (off by default)
+#config toast off                  # silence the toast (on by default)
 #config                            # current values, key redacted, plus room state
 #config supabase-room default      # leave the room (the other values are kept)
 ```
 
 The settings live in `localStorage` and survive a reload; the URL and room can
 also be seeded at build time with `VITE_SUPABASE_*`. The status bar shows the
-room's state once one is named. Toggling `tts` never reconnects.
+room's state once one is named. Toggling `tts` or `toast` never reconnects.
 
 `#c` broadcasts the other way, as the same `ChannelMessage` frame the bark
 clients send (`type: message`, this page's sender name, a fresh id and
