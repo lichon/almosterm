@@ -133,7 +133,9 @@ More CPUs need a cross-origin isolated page (`Cross-Origin-Opener-Policy` +
 `Cross-Origin-Embedder-Policy`, set by `worker/index.ts` and `vite.config.ts`)
 and the kernel in a Web Worker, which is how it always runs: `worker/index.ts`
 also serves `/distros/*` with Range support, which the worker's lazy image
-reader needs and Cloudflare's asset server does not do.
+reader needs and Cloudflare's asset server does not do. It answers the
+reader's `If-None-Match` with a `304` too, so a reload revalidates the image
+instead of pulling its 4 MB again.
 
 `npm run fetch-distro [debian]` downloads (and SHA-256-verifies) the image that
 matches the installed `unkernel` version. It runs automatically before `dev`
@@ -183,6 +185,8 @@ E2E_QUERY='?cpus=2&mem=2g' node scripts/e2e/browser-boot.mjs   # URL overrides
   reach the guest, `poweroff` reaches the UI
 - `scripts/e2e/browser-guest.mjs` — commands, disk persistence across a reload,
   the `/mnt/host` mount, and HTTPS from inside the guest over Wisp
+- `scripts/e2e/image-cache.mjs` — a reload revalidates the guest image (bytes on
+  the wire, not the whole 4 MB)
 - `scripts/e2e/local-config.mjs` — `#config` sets, lists, persists and clears the
   room settings, and the status bar follows
 

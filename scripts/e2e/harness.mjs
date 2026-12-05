@@ -108,6 +108,8 @@ export async function launchApp() {
     });
 
     const pageErrors = [];
+    /** Guest-image requests: the kernel fetches them from a worker of its own. */
+    const imageTraffic = new Map();
     let nextId = 0;
     const pending = new Map();
     socket.onmessage = (event) => {
@@ -115,6 +117,27 @@ export async function launchApp() {
       if (message.id !== undefined) {
         pending.get(message.id)?.(message);
         pending.delete(message.id);
+        return;
+      }
+      if (message.method === 'Target.attachedToTarget') {
+        send('Network.enable', {}, message.params.sessionId).catch(() => {});
+        return;
+      }
+      if (message.method === 'Network.requestWillBeSent') {
+        const { requestId, request } = message.params;
+        if (request.url.includes('/distros/')) {
+          imageTraffic.set(requestId, { url: request.url, range: request.headers.range ?? '-', bytes: 0 });
+        }
+        return;
+      }
+      if (message.method === 'Network.responseReceived') {
+        const entry = imageTraffic.get(message.params.requestId);
+        if (entry) entry.status = message.params.response.status;
+        return;
+      }
+      if (message.method === 'Network.loadingFinished') {
+        const entry = imageTraffic.get(message.params.requestId);
+        if (entry) entry.bytes = message.params.encodedDataLength;
         return;
       }
       if (message.method === 'Runtime.exceptionThrown') {
@@ -127,13 +150,13 @@ export async function launchApp() {
       }
     };
 
-    const send = (method, params = {}) =>
+    const send = (method, params = {}, sessionId) =>
       new Promise((resolve, reject) => {
         const id = ++nextId;
         pending.set(id, (message) =>
           message.error ? reject(new Error(`${method}: ${message.error.message}`)) : resolve(message.result),
         );
-        socket.send(JSON.stringify({ id, method, params }));
+        socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
       });
 
     const evaluate = async (expression) => {
@@ -144,6 +167,9 @@ export async function launchApp() {
 
     await send('Runtime.enable');
     await send('Page.enable');
+    // Log network from the page and from the workers it spawns.
+    await send('Network.enable');
+    await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
     // Key events only reach a target that is the front tab.
     await send('Page.bringToFront');
 
@@ -190,6 +216,15 @@ export async function launchApp() {
           async () => (await evaluate('performance.timeOrigin')) !== before,
           15_000,
         );
+      },
+      /** Bytes the guest image cost over the network, and the requests behind them. */
+      imageTraffic() {
+        const requests = [...imageTraffic.values()];
+        return { bytes: requests.reduce((total, entry) => total + entry.bytes, 0), requests };
+      },
+      /** Forget the image traffic seen so far. */
+      resetImageTraffic() {
+        imageTraffic.clear();
       },
       pageErrors,
       async close() {

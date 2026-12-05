@@ -12,7 +12,7 @@
     "start": "wrangler dev",
     "typecheck": "tsc --noEmit",
     "fetch-distro": "node scripts/fetch-distro.mjs",
-    "e2e": "node scripts/e2e/node-boot.mjs && node scripts/e2e/browser-boot.mjs && node scripts/e2e/browser-guest.mjs && node scripts/e2e/local-config.mjs",
+    "e2e": "node scripts/e2e/node-boot.mjs && node scripts/e2e/browser-boot.mjs && node scripts/e2e/browser-guest.mjs && node scripts/e2e/image-cache.mjs && node scripts/e2e/local-config.mjs",
     "deploy": "npm run build && wrangler deploy",
     "cf-dev": "wrangler dev",
     "cf-deploy": "wrangler deploy",
