@@ -1,5 +1,6 @@
 import React from 'react';
 import type { InstanceStats } from 'unkernel/web';
+import type { RoomState } from '../room/session';
 
 export type GuestState = 'booting' | 'ready' | 'off' | 'error';
 
@@ -8,6 +9,9 @@ interface StatusBarProps {
   stats: InstanceStats | null;
   memoryMiB: number | null;
   notice: string | null;
+  /** The Supabase Realtime room, when one is configured. */
+  room: RoomState;
+  roomName: string;
   onReboot: () => void;
   onWipe: () => void;
 }
@@ -17,6 +21,21 @@ const STATE_LABEL: Record<GuestState, string> = {
   ready: 'running',
   off: 'powered off',
   error: 'failed',
+};
+
+/** The room's dot reuses the guest dots: green joined, amber joining, red failed. */
+const ROOM_DOT: Record<RoomState['status'], string> = {
+  off: 'off',
+  connecting: 'booting',
+  connected: 'ready',
+  error: 'error',
+};
+
+const ROOM_LABEL: Record<RoomState['status'], string> = {
+  off: 'off',
+  connecting: 'connecting',
+  connected: 'connected',
+  error: 'error',
 };
 
 function formatUptime(ms: number): string {
@@ -40,6 +59,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   stats,
   memoryMiB,
   notice,
+  room,
+  roomName,
   onReboot,
   onWipe,
 }) => (
@@ -76,6 +97,16 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       </>
     )}
     <div className="status-bar__spacer" />
+    {(roomName || room.status !== 'off') && (
+      <div className="status-bar__item" title={room.status === 'error' ? room.detail : undefined}>
+        <span className={`status-bar__dot status-bar__dot--${ROOM_DOT[room.status]}`} />
+        <span className="status-bar__label">room:</span>
+        <span className="status-bar__value">
+          {roomName || '(unnamed)'}
+          {room.status !== 'connected' && ` (${ROOM_LABEL[room.status]})`}
+        </span>
+      </div>
+    )}
     {notice && <span className="status-bar__value status-bar__value--notice">{notice}</span>}
     <button className="status-bar__btn" onClick={onReboot}>
       Reboot

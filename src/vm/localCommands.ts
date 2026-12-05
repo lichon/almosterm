@@ -2,8 +2,27 @@
  * Terminal-local commands: a line starting with `#` typed at a fresh prompt is
  * handled in the page and never reaches the guest, e.g. `#reload`.
  */
+import { speak } from '../speech';
 
 const PREFIX = '#';
+
+/** What `#config` reads and writes; the page owns persistence. */
+export interface LocalConfig {
+  /** The setting names `#config` accepts, in display order. */
+  readonly names: readonly string[];
+  /** A setting as `#config` prints it (secrets redacted). */
+  describe(name: string): string;
+  /** Store a value (`default` clears it); returns the line to print. */
+  set(name: string, value: string): string;
+  /** One line describing the Realtime room connection. */
+  room(): string;
+}
+
+/** The joined Realtime room, as `#c` sees it. */
+export interface LocalChannel {
+  /** Send a line; resolves with the line to print, so a failure reads like a result. */
+  send(text: string): Promise<string>;
+}
 
 export interface LocalCommandContext {
   /** Echo text into the terminal; the guest does not echo local lines. */
@@ -14,12 +33,16 @@ export interface LocalCommandContext {
   reload(): void;
   /** Show a short message in the status bar. */
   notify(text: string): void;
+  /** Settings `#config` reads and writes. */
+  config: LocalConfig;
+  /** The room `#c` sends into. */
+  channel: LocalChannel;
 }
 
 interface LocalCommand {
   usage: string;
   summary: string;
-  run(args: string, context: LocalCommandContext): string | void;
+  run(args: string, context: LocalCommandContext): string | void | Promise<string | void>;
 }
 
 const COMMANDS: Record<string, LocalCommand> = {
@@ -28,8 +51,36 @@ const COMMANDS: Record<string, LocalCommand> = {
     summary: 'List the local commands',
     run: () =>
       Object.values(COMMANDS)
-        .map((command) => `${command.usage.padEnd(13)} ${command.summary}`)
+        .map((command) => `${command.usage.padEnd(24)} ${command.summary}`)
         .join('\n'),
+  },
+  config: {
+    usage: '#config [name [value]]',
+    summary: 'Show or set the Supabase room settings (default clears one)',
+    run: (args, context) => {
+      const { config } = context;
+      const [name = '', ...value] = args.trim().split(/\s+/).filter(Boolean);
+      if (!name) {
+        return [
+          ...config.names.map((field) => `${field.padEnd(14)} ${config.describe(field)}`),
+          `${'room'.padEnd(14)} ${config.room()}`,
+        ].join('\n');
+      }
+      if (!config.names.includes(name)) {
+        return `unknown setting '${name}'; try ${config.names.join(', ')}`;
+      }
+      if (!value.length) return `${name} = ${config.describe(name)}`;
+      return config.set(name, value.join(' '));
+    },
+  },
+  c: {
+    usage: '#c <text>',
+    summary: 'Send a message into the joined Supabase room',
+    run: (args, context) => {
+      const text = args.trim();
+      if (!text) return 'usage: #c <text>';
+      return context.channel.send(text);
+    },
   },
   reload: {
     usage: '#reload',
@@ -43,11 +94,9 @@ const COMMANDS: Record<string, LocalCommand> = {
     usage: '#tts [text]',
     summary: 'Read text out loud, or the screen when no text is given',
     run: (args, context) => {
-      const text = (args || context.screen()).replace(/\s+/g, ' ').trim();
-      if (!text) return 'nothing to read out';
-      if (!('speechSynthesis' in window)) return 'this browser has no speech synthesis';
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+      const said = speak(args || context.screen());
+      if (said === 'empty') return 'nothing to read out';
+      if (said === 'unsupported') return 'this browser has no speech synthesis';
     },
   },
 };
@@ -58,7 +107,12 @@ export class LocalInput {
   /** The local line being edited, or null when keystrokes go to the guest. */
   private buffer: string | null = null;
 
-  constructor(private readonly context: LocalCommandContext) {}
+  constructor(private readonly provide: () => LocalCommandContext) {}
+
+  /** The current context: the page updates it on every render. */
+  private get context(): LocalCommandContext {
+    return this.provide();
+  }
 
   /** Handle one keystroke chunk; returns the bytes the guest should receive. */
   handle(data: string): string {
@@ -132,7 +186,14 @@ export class LocalInput {
       return;
     }
     const result = command.run(args.join(' '), this.context);
-    if (typeof result === 'string' && result) this.print(result);
+    if (typeof result === 'string') {
+      if (result) this.print(result);
+    } else if (result) {
+      // A command that talks to the network prints its answer when it has one.
+      void result.then((line) => {
+        if (typeof line === 'string' && line) this.print(line);
+      });
+    }
   }
 
   private print(text: string): void {

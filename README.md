@@ -25,7 +25,8 @@ on a pty that [xterm.js](https://xtermjs.org/) is wired straight into.
   (shown in the status bar)
 - **xterm.js ergonomics** — fit on resize (SIGWINCH), copy on select, clickable links
 - **Local commands** — a `#` at the prompt is handled by the page, not the guest:
-  `#reload` reloads, `#tts [text]` reads text (or the screen) aloud, `#help` lists them
+  `#reload` reloads, `#tts [text]` reads text (or the screen) aloud, `#config`
+  joins a Supabase Realtime room, `#help` lists them
 
 Only the userland is emulated: unmodified aarch64 Linux binaries run on a CPU
 model linked into the kernel.
@@ -40,6 +41,47 @@ Ctrl+C drops it, backspace over the `#` leaves it.
 | `#help` | List the local commands |
 | `#reload` | Shut the guest down cleanly (disks flushed) and reload the page |
 | `#tts [text]` | Speak `text` with the browser's speech synthesis, or the visible screen when no text is given |
+| `#config [name [value]]` | Show or set the Supabase Realtime room settings; `#config` alone prints them all |
+| `#c <text>` | Send `text` into the joined Supabase room |
+
+### Supabase Realtime room
+
+`#config` joins the same room the bark clients use — the channel
+`room:<name>:messages`, carrying `{id, type, content, timestamp, sender}`
+frames — and shows each arriving message as a toast over the terminal (the
+shell's own line is left untouched, so nothing is typed into the guest).
+`#config tts on` also reads each message aloud (title, then body):
+
+```
+#config supabase-url https://<project-ref>.supabase.co
+#config supabase-key <anon or sb_publishable_… key>
+#config supabase-room alerts
+#config tts on                     # speak arriving messages (off by default)
+#config                            # current values, key redacted, plus room state
+#config supabase-room default      # leave the room (the other values are kept)
+```
+
+The settings live in `localStorage` and survive a reload; the URL and room can
+also be seeded at build time with `VITE_SUPABASE_*`. The status bar shows the
+room's state once one is named. Toggling `tts` never reconnects.
+
+`#c` broadcasts the other way, as the same `ChannelMessage` frame the bark
+clients send (`type: message`, this page's sender name, a fresh id and
+timestamp), so a message typed here reaches every other member of the room:
+
+```
+#c build 412 is live          # -> sent · room:alerts:messages
+```
+
+It only sends while the room is connected; otherwise it says why
+(`no room joined`, `the room is not connected`). The room's own copy is not
+re-toasted or re-spoken, because broadcasts are received from others only.
+
+The client speaks Realtime protocol **1.0.0**, the same JSON wire format the
+bark clients use: a broadcast leaves the browser as a text frame carrying
+`{topic, event: "broadcast", payload}`. (`@supabase/supabase-js` defaults to
+2.0.0, which wraps a broadcast in a binary envelope — fine between two v2
+clients, unreadable to the rest of the room.)
 
 ## Requirements
 
@@ -83,6 +125,9 @@ Build-time, through Vite env vars (see `.env.example`):
 | `VITE_DISTRO_URL` | `distros/alpine.erofs` next to the app | Guest image (erofs with an aarch64 userland) |
 | `VITE_CPUS` | `4` | Default guest CPUs, overridden by `?cpus=` |
 | `VITE_MEMORY_MIB` | `1024` | Default guest memory, overridden by `?mem=` |
+| `VITE_SUPABASE_URL` | none | Realtime project URL, until `#config supabase-url` sets one |
+| `VITE_SUPABASE_KEY` | none | Realtime anon/publishable key, until `#config supabase-key` sets one |
+| `VITE_SUPABASE_ROOM` | none | Realtime room to join, until `#config supabase-room` sets one |
 
 More CPUs need a cross-origin isolated page (`Cross-Origin-Opener-Policy` +
 `Cross-Origin-Embedder-Policy`, set by `worker/index.ts` and `vite.config.ts`)
@@ -112,8 +157,11 @@ xterm.js ──keys──▶ pty.write()                 src/components/Terminal
   streams bytes, handles resize, shutdown, disk reset
 - `src/components/Terminal.tsx` — xterm.js ↔ pty; no line editing here, the
   shell owns the prompt
-- `src/vm/localCommands.ts` — `#reload`, `#tts`, `#help`: input lines the page
-  handles instead of forwarding to the guest
+- `src/vm/localCommands.ts` — `#reload`, `#tts`, `#config`, `#help`: input lines
+  the page handles instead of forwarding to the guest
+- `src/room/` — the Supabase Realtime session (`@supabase/supabase-js`): joins
+  `room:<name>:messages`, maps a frame to `{title, text}`, and its persisted
+  settings
 - `src/App.tsx` — boot state machine, drag & drop, uptime counters
 - `worker/index.ts` — serves the built assets; the app itself is a static SPA
 
@@ -135,6 +183,8 @@ E2E_QUERY='?cpus=2&mem=2g' node scripts/e2e/browser-boot.mjs   # URL overrides
   reach the guest, `poweroff` reaches the UI
 - `scripts/e2e/browser-guest.mjs` — commands, disk persistence across a reload,
   the `/mnt/host` mount, and HTTPS from inside the guest over Wisp
+- `scripts/e2e/local-config.mjs` — `#config` sets, lists, persists and clears the
+  room settings, and the status bar follows
 
 The browser tests drive Chrome over CDP from Node (no Playwright); each case has
 a 10 s budget. Set `CHROME_PATH` if Chrome is not in a standard location.

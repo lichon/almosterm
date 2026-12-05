@@ -3,8 +3,22 @@ import type { InstanceStats } from 'unkernel/web';
 import { Terminal, type TerminalApi } from './components/Terminal';
 import { BootScreen } from './components/BootScreen';
 import { StatusBar, type GuestState } from './components/StatusBar';
+import { RoomToast } from './components/RoomToast';
 import { bootGuest, type Guest } from './vm/session';
-import { LocalInput } from './vm/localCommands';
+import { LocalInput, type LocalCommandContext, type LocalConfig } from './vm/localCommands';
+import {
+  ROOM_FIELDS,
+  applyRoomField,
+  channelId,
+  describeRoomField,
+  isRoomActive,
+  loadRoomSettings,
+  saveRoomSettings,
+  type RoomField,
+  type RoomSettings,
+} from './room/settings';
+import { RoomSession, describeRoom, type RoomMessage, type RoomState } from './room/session';
+import { speak } from './speech';
 import './styles/terminal.css';
 
 const App: React.FC = () => {
@@ -14,8 +28,16 @@ const App: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [stats, setStats] = useState<InstanceStats | null>(null);
   const [memoryMiB, setMemoryMiB] = useState<number | null>(null);
+  const [room, setRoom] = useState<RoomSettings>(loadRoomSettings);
+  const [roomState, setRoomState] = useState<RoomState>({ status: 'off' });
+  const [roomMessage, setRoomMessage] = useState<RoomMessage | null>(null);
 
   const guestRef = useRef<Guest | null>(null);
+  /** The joined room, for `#c`. */
+  const roomSession = useRef<RoomSession | null>(null);
+  /** Read by the room handler, which must not be rebuilt when speech is toggled. */
+  const ttsRef = useRef(room.tts);
+  ttsRef.current = room.tts;
   /** Keystrokes typed before the shell is up, delivered as soon as it is. */
   const typedEarly = useRef('');
   const sizeRef = useRef({ cols: 80, rows: 24 });
@@ -82,6 +104,35 @@ const App: React.FC = () => {
     return () => window.removeEventListener('pagehide', flush);
   }, []);
 
+  // The Supabase Realtime room: joined while url, key and room are all set.
+  useEffect(() => {
+    if (!isRoomActive(room)) {
+      setRoomState({ status: 'off' });
+      return;
+    }
+    const session = new RoomSession(room, {
+      onState: setRoomState,
+      onMessage: (message) => {
+        setRoomMessage(message);
+        if (ttsRef.current) speak([message.title, message.text].filter(Boolean).join('. '));
+      },
+    });
+    session.start();
+    roomSession.current = session;
+    return () => {
+      roomSession.current = null;
+      session.stop();
+    };
+    // Only the connection fields rejoin; toggling `tts` leaves the room joined.
+  }, [room.url, room.key, room.room]);
+
+  // A room message stays on screen for a few seconds, or until it is clicked.
+  useEffect(() => {
+    if (!roomMessage) return;
+    const id = window.setTimeout(() => setRoomMessage(null), 8000);
+    return () => window.clearTimeout(id);
+  }, [roomMessage]);
+
   const notify = useCallback((text: string) => {
     setNotice(text);
     window.clearTimeout(noticeTimer.current);
@@ -106,18 +157,52 @@ const App: React.FC = () => {
     void guest.wipe();
   }, []);
 
-  // Lines like `#reload` are handled here and never reach the guest.
+  // Lines like `#reload` are handled here and never reach the guest. The input
+  // handler outlives renders (it holds the local line while it is typed), so it
+  // reads a context that every render refreshes instead of being recreated.
+  const localContext = useRef<LocalCommandContext | null>(null);
+  localContext.current = terminal
+    ? {
+        echo: (text) => terminal.write(text),
+        screen: () => terminal.readScreen(),
+        reload: handleReboot,
+        notify,
+        config: {
+          names: ROOM_FIELDS,
+          describe: (name) => describeRoomField(name as RoomField, room),
+          set: (name, value) => {
+            const field = name as RoomField;
+            const next = applyRoomField(room, field, value);
+            if (!next) return `${name} takes on or off`;
+            saveRoomSettings(next);
+            setRoom(next);
+            return `${name} = ${describeRoomField(field, next)}`;
+          },
+          room: () => describeRoom(roomState, room),
+        } satisfies LocalConfig,
+        channel: {
+          send: async (text) => {
+            const session = roomSession.current;
+            if (!session) return 'no room joined — #config supabase-room <name>';
+            try {
+              await session.send(text);
+              return `sent · ${channelId(room.room)}`;
+            } catch (error) {
+              return `send failed: ${error instanceof Error ? error.message : String(error)}`;
+            }
+          },
+        },
+      }
+    : null;
+
   const localInput = useMemo(
     () =>
-      terminal
-        ? new LocalInput({
-            echo: (text) => terminal.write(text),
-            screen: () => terminal.readScreen(),
-            reload: handleReboot,
-            notify,
-          })
-        : null,
-    [terminal, handleReboot, notify],
+      new LocalInput(() => {
+        const context = localContext.current;
+        if (!context) throw new Error('local commands need a terminal');
+        return context;
+      }),
+    [],
   );
 
   const handleDropFile = useCallback(
@@ -136,7 +221,7 @@ const App: React.FC = () => {
         <Terminal
           onInput={(data) => {
             const guest = guestRef.current;
-            if (!guest || !localInput) {
+            if (!guest) {
               typedEarly.current += data;
               return;
             }
@@ -150,6 +235,7 @@ const App: React.FC = () => {
           onReady={setTerminal}
           onDropFile={handleDropFile}
         />
+        <RoomToast message={roomMessage} onDismiss={() => setRoomMessage(null)} />
         <BootScreen state={state} message={message} onReboot={handleReboot} />
       </div>
       <StatusBar
@@ -157,6 +243,8 @@ const App: React.FC = () => {
         stats={stats}
         memoryMiB={memoryMiB}
         notice={notice}
+        room={roomState}
+        roomName={room.room}
         onReboot={handleReboot}
         onWipe={handleWipe}
       />

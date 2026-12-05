@@ -150,6 +150,60 @@ body,
   color: var(--error);
 }
 
+/* Realtime room message, over the terminal */
+.room-toast {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: min(420px, 80%);
+  padding: 10px 14px;
+  border: 1px solid #2a4a55;
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: rgba(13, 13, 26, 0.94);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  animation: room-toast-in 160ms ease-out;
+}
+
+.room-toast__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.room-toast__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.room-toast__room {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.room-toast__text {
+  font-size: 13px;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+@keyframes room-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
 /* Boot / power-off overlay */
 .boot-screen {
   position: absolute;

@@ -9,6 +9,12 @@ interface ImportMetaEnv {
   readonly VITE_DISTRO_URL?: string;
   /** Guest memory in MiB. Default: the SDK picks a size for the device. */
   readonly VITE_MEMORY_MIB?: string;
+  /** Supabase project URL for the Realtime room. Default: none. */
+  readonly VITE_SUPABASE_URL?: string;
+  /** Supabase anon/publishable key for the Realtime room. Default: none. */
+  readonly VITE_SUPABASE_KEY?: string;
+  /** Realtime room joined at load. Default: none. */
+  readonly VITE_SUPABASE_ROOM?: string;
 }
 
 interface ImportMeta {
