@@ -1,128 +1,89 @@
-import { Hono } from 'hono';
-import { connect } from 'cloudflare:sockets';
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-interface AppEnv {
-  Bindings: {
-    ASSETS?: { fetch: typeof fetch };
-  };
+interface Env {
+  ASSETS: { fetch(input: string | Request): Promise<Response> };
 }
 
-// ---------------------------------------------------------------------------
-// App
-// ---------------------------------------------------------------------------
+/**
+ * Several guest CPUs run on threads of a shared memory, which a page only gets
+ * when it is cross-origin isolated.
+ */
+const ISOLATION_HEADERS: Record<string, string> = {
+  'cross-origin-opener-policy': 'same-origin',
+  'cross-origin-embedder-policy': 'require-corp',
+};
 
-const app = new Hono<AppEnv>();
+/** The guest image, kept per isolate so a Range request is a slice, not a download. */
+let image: Promise<ArrayBuffer> | undefined;
 
-// ---- /api/status ----
-app.get('/api/status', (c) => {
-  return c.json({
-    capabilities: [
-      'curl-proxy',
-      'ssh-proxy',
-    ],
-  });
-});
+function loadImage(env: Env, url: URL): Promise<ArrayBuffer> {
+  image ??= env.ASSETS.fetch(url.toString())
+    .then(async (response) => {
+      if (!response.ok) throw new Error(`guest image: HTTP ${response.status}`);
+      return response.arrayBuffer();
+    })
+    .catch((error: unknown) => {
+      image = undefined;
+      throw error;
+    });
+  return image;
+}
 
-// ---- /api/curl — HTTP proxy (bypasses browser CORS for tarball downloads, etc.) ----
-app.all('/api/curl', async (c) => {
-  const targetUrl = c.req.query('url');
-  if (!targetUrl) {
-    return c.json({ error: 'missing "url" query parameter' }, 400);
+/**
+ * Serve the guest image with Range support. Cloudflare's asset server ignores
+ * `Range` and answers 200 with the whole body, which unkernel's lazy reader
+ * rejects, so the kernel worker reads it through here.
+ */
+async function serveImage(request: Request, env: Env, url: URL): Promise<Response> {
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await loadImage(env, url);
+  } catch (error) {
+    return new Response(`${(error as Error).message} (${url.pathname})`, { status: 502 });
   }
 
-  // Default to https:// if no protocol is present
-  const urlWithProto = /^[a-z][a-z0-9+.-]*:\/\//i.test(targetUrl)
-    ? targetUrl
-    : `https://${targetUrl}`;
+  const headers = {
+    'accept-ranges': 'bytes',
+    'content-type': 'application/octet-stream',
+    'cache-control': 'public, max-age=31536000, immutable',
+  };
 
-  try { new URL(urlWithProto); } catch {
-    return c.json({ error: 'invalid URL' }, 400);
+  const size = bytes.byteLength;
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') ?? '');
+  if (!range) {
+    return new Response(bytes, { headers: { ...headers, 'content-length': String(size) } });
   }
 
-  const upstreamHeaders = new Headers(c.req.raw.headers);
-  upstreamHeaders.delete('host');
-  upstreamHeaders.set('accept-encoding', 'gzip');
-  upstreamHeaders.set('user-agent', 'curl/8.13.0');
-
-  const upstream = await fetch(urlWithProto, {
-    method: c.req.method,
-    headers: upstreamHeaders,
-    body: c.req.method !== 'GET' && c.req.method !== 'HEAD'
-      ? await c.req.raw.clone().arrayBuffer()
-      : undefined,
-  });
-
-  const responseHeaders = new Headers(upstream.headers);
-  responseHeaders.set('access-control-allow-origin', '*');
-  // Allow binary transfer for tarballs — no charset mangling
-  responseHeaders.set('access-control-expose-headers', '*');
-  return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
-});
-
-// ---- /api/connect — WebSocket-to-TCP raw proxy (pure SOCKS-style tunnel) ----
-app.get('/api/connect', async (c) => {
-  const upgradeHeader = c.req.header('Upgrade');
-  if (!upgradeHeader || upgradeHeader !== 'websocket') {
-    return c.json({ error: 'invalid request' }, 400);
+  const start = range[1] ? Number(range[1]) : 0;
+  const end = range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+  if (start >= size || start > end) {
+    return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
   }
-
-  const { searchParams } = new URL(c.req.url);
-  const host = searchParams.get('host');
-  const port = parseInt(searchParams.get('port') || '22', 10);
-
-  if (!host) {
-    return c.json({ error: 'missing "host" query parameter' }, 400);
-  }
-
-  // Open TCP connection to the target
-  const tcp = connect({ hostname: host, port });
-  await tcp.opened;
-
-  // Create a WebSocket pair
-  const pair = new WebSocketPair();
-  const [clientWs, serverWs] = [pair[0], pair[1]];
-  serverWs.accept();
-
-  // TCP → WebSocket
-  tcp.readable.pipeTo(new WritableStream<Uint8Array>({
-    write(chunk) { serverWs.send(chunk); },
-    close() { serverWs.close(); },
-    abort() { serverWs.close(); },
-  })).catch(() => {});
-
-  // WebSocket → TCP
-  const tcpWriter = tcp.writable.getWriter();
-  serverWs.addEventListener('message', (event: MessageEvent) => {
-    try {
-      if (event.data instanceof ArrayBuffer) {
-        tcpWriter.write(new Uint8Array(event.data));
-      } else if (typeof event.data === 'string') {
-        tcpWriter.write(new TextEncoder().encode(event.data));
-      }
-    } catch { /* connection closed */ }
+  return new Response(bytes.slice(start, end + 1), {
+    status: 206,
+    headers: {
+      ...headers,
+      'content-range': `bytes ${start}-${end}/${size}`,
+      'content-length': String(end - start + 1),
+    },
   });
-  serverWs.addEventListener('close', () => {
-    try { tcpWriter.close(); } catch {}
-    try { (tcp as any).close?.(); } catch {}
+}
+
+/** The asset server's headers are immutable, so every response is rebuilt. */
+function isolated(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(ISOLATION_HEADERS)) headers.set(name, value);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
   });
-  serverWs.addEventListener('error', () => {
-    try { tcpWriter.close(); } catch {}
-    try { (tcp as any).close?.(); } catch {}
-  });
+}
 
-  return new Response(null, { status: 101, webSocket: clientWs });
-});
-
-// ---- SPA fallback — serve static assets / index.html ----
-app.get('/*', async (c) => {
-  if (c.env.ASSETS) {
-    return c.env.ASSETS.fetch(c.req.raw);
-  }
-  return c.text('Static assets not available. Run via `npm run dev`.', 404);
-});
-
-export default app;
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const response = url.pathname.startsWith('/distros/')
+      ? await serveImage(request, env, url)
+      : await env.ASSETS.fetch(new Request(url, request));
+    return isolated(response);
+  },
+} satisfies ExportedHandler<Env>;

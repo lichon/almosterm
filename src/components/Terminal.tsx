@@ -1,51 +1,34 @@
-import React, { useEffect, useRef, useCallback } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Terminal as XTerm } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import { WebLinksAddon } from 'xterm-addon-web-links';
 import { ClipboardAddon } from '@xterm/addon-clipboard';
 import 'xterm/css/xterm.css';
-import { getSshStream, setTerminal } from '../utils';
-import { useHotKeys } from '../hooks/useHotKeys';
-import type { SignalType } from '../hooks/useHotKeys';
 
-interface TerminalComponentProps {
-  onInput?: (data: string) => void;
-  onSignal?: (signal: string) => void;
-  onFileDrop?: (file: File) => void;
-  /** Accessor for the current prompt string, used by useHotKeys for redraw. */
-  getPrompt?: () => string;
+export interface TerminalApi {
+  write(data: string | Uint8Array): void;
+  clear(): void;
 }
 
-export const Terminal: React.FC<TerminalComponentProps> = ({ onInput, onSignal, onFileDrop, getPrompt }) => {
-  const terminalRef = useRef<HTMLDivElement>(null);
-  const xtermRef = useRef<XTerm | null>(null);
-  const fitAddonRef = useRef<FitAddon | null>(null);
-  const onFileDropRef = useRef(onFileDrop);
+interface TerminalProps {
+  onInput: (data: string) => void;
+  onResize: (cols: number, rows: number) => void;
+  onReady: (api: TerminalApi) => void;
+  onDropFile: (file: File) => void;
+}
 
-  // Keep callback refs current
-  onFileDropRef.current = onFileDrop;
-
-  // Cursor-aware input buffer with hotkey dispatch
-  const hotKeys = useHotKeys({
-    onSubmit: onInput,
-    onSignal: onSignal as ((signal: SignalType) => void) | undefined,
-    getPrompt,
-  });
-
-  const writeToTerminal = useCallback((data: string) => {
-    try { xtermRef.current?.write(data); } catch { /* terminal disposed */ }
-  }, []);
-
-  const writelnToTerminal = useCallback((data: string) => {
-    try { xtermRef.current?.writeln(data); } catch { /* terminal disposed */ }
-  }, []);
-
-  const clearTerminal = useCallback(() => {
-    try { xtermRef.current?.clear(); } catch { /* terminal disposed */ }
-  }, []);
+/** xterm.js wired to the guest's pty: keystrokes out, bytes in, size on resize. */
+export const Terminal: React.FC<TerminalProps> = (props) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const handlers = useRef(props);
 
   useEffect(() => {
-    if (!terminalRef.current) return;
+    handlers.current = props;
+  });
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
 
     const term = new XTerm({
       theme: {
@@ -74,96 +57,91 @@ export const Terminal: React.FC<TerminalComponentProps> = ({ onInput, onSignal, 
       fontSize: 14,
       fontFamily: "'Fira Code', 'Cascadia Code', 'JetBrains Mono', 'Consolas', monospace",
       cursorBlink: true,
+      // The clipboard addon uses the proposed OSC 52 parser.
       allowProposedApi: true,
       scrollback: 5000,
     });
 
     const fitAddon = new FitAddon();
-    const webLinksAddon = new WebLinksAddon();
-    const clipboardAddon = new ClipboardAddon();
-
     term.loadAddon(fitAddon);
-    term.loadAddon(webLinksAddon);
-    term.loadAddon(clipboardAddon);
-    term.open(terminalRef.current);
+    term.loadAddon(new WebLinksAddon());
+    term.loadAddon(new ClipboardAddon());
+    term.open(container);
 
-    // Defer the initial fit to ensure the browser has completed layout,
-    // avoiding a race where the renderer's dimensions aren't yet available.
-    requestAnimationFrame(() => {
-      try { fitAddon.fit(); } catch { /* renderer not ready */ }
-      // Auto-focus after layout is settled, otherwise focus() may silently fail
-      try { term.focus(); } catch { /* disposed */ }
-    });
+    term.onData((data) => handlers.current.onInput(data));
 
-    xtermRef.current = term;
-    fitAddonRef.current = fitAddon;
-
-    // ---- Copy on select: automatically copy selected text to clipboard ----
+    // Copy on select
     term.onSelectionChange(() => {
-      const selectedText = term.getSelection();
-      if (selectedText) {
-        navigator.clipboard.writeText(selectedText).catch(() => {
-          // Clipboard API may be denied in insecure contexts; silently ignore
-        });
+      const selection = term.getSelection();
+      if (selection) {
+        navigator.clipboard.writeText(selection).catch(() => {});
       }
     });
 
-    // Handle terminal input
-    term.onData((data) => {
-      // ---- SSH raw mode: forward keystrokes to the active SSH session ----
-      const sshStream = getSshStream();
-      if (sshStream) {
-        try { sshStream.write(data); } catch {}
-        return;
+    let size = { cols: term.cols, rows: term.rows };
+
+    const fit = () => {
+      try {
+        fitAddon.fit();
+      } catch {
+        return; // renderer not laid out yet
       }
-
-      // ---- Normal shell mode: delegate to cursor-aware hotkey handler ----
-      hotKeys.handleKey(data);
-    });
-
-    // Drag-and-drop file support
-    const container = terminalRef.current;
-    let dragCounter = 0;
-
-    const onDragOver = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.dataTransfer) {
-        e.dataTransfer.dropEffect = 'copy';
+      if (term.cols !== size.cols || term.rows !== size.rows) {
+        size = { cols: term.cols, rows: term.rows };
+        handlers.current.onResize(size.cols, size.rows);
       }
     };
 
+    // Defer the first fit until the browser has laid the container out.
+    requestAnimationFrame(() => {
+      fit();
+      handlers.current.onResize(size.cols, size.rows);
+      handlers.current.onReady({
+        write: (data) => {
+          try {
+            term.write(data);
+          } catch {
+            // terminal disposed
+          }
+        },
+        clear: () => {
+          try {
+            term.clear();
+          } catch {
+            // terminal disposed
+          }
+        },
+      });
+      term.focus();
+    });
+
+    // Drag & drop files into the guest
+    let depth = 0;
+    const onDragOver = (e: DragEvent) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
     const onDragEnter = (e: DragEvent) => {
       e.preventDefault();
-      e.stopPropagation();
-      dragCounter++;
-      if (dragCounter === 1) {
+      if (++depth === 1) {
         container.style.outline = '2px dashed #00e5ff';
         container.style.outlineOffset = '-4px';
       }
     };
-
     const onDragLeave = (e: DragEvent) => {
       e.preventDefault();
-      e.stopPropagation();
-      dragCounter--;
-      if (dragCounter === 0) {
+      if (--depth === 0) {
         container.style.outline = '';
         container.style.outlineOffset = '';
       }
     };
-
     const onDrop = (e: DragEvent) => {
       e.preventDefault();
-      e.stopPropagation();
-      dragCounter = 0;
+      depth = 0;
       container.style.outline = '';
       container.style.outlineOffset = '';
-
       const file = e.dataTransfer?.files?.[0];
-      if (file && onFileDropRef.current) {
-        onFileDropRef.current(file);
-      }
+      if (file) handlers.current.onDropFile(file);
     };
 
     container.addEventListener('dragover', onDragOver);
@@ -171,69 +149,24 @@ export const Terminal: React.FC<TerminalComponentProps> = ({ onInput, onSignal, 
     container.addEventListener('dragleave', onDragLeave);
     container.addEventListener('drop', onDrop);
 
-    // Click anywhere on the terminal container to re-focus xterm
-    const onClickFocus = () => {
-      try { xtermRef.current?.focus(); } catch { /* disposed */ }
-    };
-    container.addEventListener('click', onClickFocus);
+    const focus = () => term.focus();
+    container.addEventListener('click', focus);
+    window.addEventListener('focus', focus);
 
-    // Auto-focus when the window/tab regains focus
-    const onWindowFocus = () => {
-      try { xtermRef.current?.focus(); } catch { /* disposed */ }
-    };
-    window.addEventListener('focus', onWindowFocus);
-
-    // Resize handling — guarded against disposed terminal and wrapped in
-    // try/catch to handle races where xterm's internal renderer has been
-    // torn down (e.g. React StrictMode double-mount or fast unmount).
-    const resizeObserver = new ResizeObserver(() => {
-      if (xtermRef.current && fitAddonRef.current) {
-        try { fitAddon.fit(); } catch { /* internal dimensions unavailable */ }
-      }
-    });
-
-    resizeObserver.observe(terminalRef.current);
+    const observer = new ResizeObserver(fit);
+    observer.observe(container);
 
     return () => {
-      resizeObserver.disconnect();
-      container.removeEventListener('click', onClickFocus);
-      window.removeEventListener('focus', onWindowFocus);
+      observer.disconnect();
+      container.removeEventListener('click', focus);
+      window.removeEventListener('focus', focus);
       container.removeEventListener('dragover', onDragOver);
       container.removeEventListener('dragenter', onDragEnter);
       container.removeEventListener('dragleave', onDragLeave);
       container.removeEventListener('drop', onDrop);
       term.dispose();
-      xtermRef.current = null;
     };
   }, []);
 
-  // Expose write methods via ref or props — we use a simple approach:
-  // The parent hooks call writeToTerminal via a ref.
-  // For now, we expose methods on the window for the hooks.
-  useEffect(() => {
-    // Store terminal writer and hotKeys access on window for access by hooks
-    setTerminal({
-      write: writeToTerminal,
-      writeln: writelnToTerminal,
-      clear: clearTerminal,
-      getInput: () => hotKeys.getInput(),
-      setInput: (value: string) => {
-        hotKeys.setInput(value);
-      },
-      getCursor: () => hotKeys.cursor,
-      redraw: () => {
-        hotKeys.redraw();
-      },
-    });
-    return () => {
-      setTerminal(null);
-    };
-  }, [writeToTerminal, writelnToTerminal, clearTerminal, hotKeys]);
-
-  return (
-    <div
-      ref={terminalRef}
-      style={{ width: '100%', height: '100%' }}
-    />
-  );
+  return <div ref={containerRef} style={{ width: '100%', height: '100%' }} />;
 };

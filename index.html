@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>almosterm – Local Virtual Terminal</title>
+    <title>almosterm – Linux in the browser</title>
     <link rel="icon" type="image/png" href="/icon.png" />
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -12,32 +12,6 @@
   </head>
   <body>
     <div id="root"></div>
-    <!--
-      Browser polyfills that must run before the almostnode module loads.
-      1. Prevent Object.freeze on the crypto shim namespace so ssh.ts can
-         monkey-patch createECDH / getCurves / assert methods.
-    -->
-    <script>
-      (function() {
-        // --- 1. Keep crypto & zlib shim namespaces mutable so polyfills can patch them ---
-        var _freeze = Object.freeze;
-        Object.freeze = function(obj) {
-          if (obj && typeof obj.createHash === 'function'
-              && typeof obj.randomBytes === 'function'
-              && typeof obj.createHmac === 'function'
-              && typeof obj.createECDH !== 'function') {
-            return obj;
-          }
-          // zlib shim: has gzip/gunzip/inflate/deflate but not createInflate
-          if (obj && typeof obj.gzip === 'function'
-              && typeof obj.inflate === 'function'
-              && typeof obj.createInflate !== 'function') {
-            return obj;
-          }
-          return _freeze.call(Object, obj);
-        };
-      })();
-    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

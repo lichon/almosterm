@@ -1,99 +1,87 @@
 import React from 'react';
-import { useVfsStore } from '../store/vfsStore';
+import type { InstanceStats } from 'unkernel/web';
+
+export type GuestState = 'booting' | 'ready' | 'off' | 'error';
 
 interface StatusBarProps {
-  onImport?: () => void;
-  onExport?: () => void;
-  onEdit?: () => void;
+  state: GuestState;
+  stats: InstanceStats | null;
+  memoryMiB: number | null;
+  notice: string | null;
+  onReboot: () => void;
+  onWipe: () => void;
 }
 
-export const StatusBar: React.FC<StatusBarProps> = ({ onImport, onExport, onEdit }) => {
-  const { cwd, totalSize, vfsReady } = useVfsStore();
-
-  const formatSize = (bytes: number): string => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  };
-
-  return (
-    <div className="status-bar">
-      <div className="status-bar__item">
-        <span className="status-bar__label">cwd:</span>
-        <span className="status-bar__value">{cwd}</span>
-      </div>
-      <div className="status-bar__item">
-        <span className="status-bar__label">runtime:</span>
-        <span className={`status-bar__value${vfsReady ? ' status-bar__value--success' : ''}`}>
-          almostnode
-        </span>
-      </div>
-      <div className="status-bar__item">
-        <span className="status-bar__label">size:</span>
-        <span className="status-bar__value">{formatSize(totalSize)}</span>
-      </div>
-      <div style={{ flex: 1 }} />
-      <div className="status-bar__item">
-        <span className="status-bar__label">session:</span>
-        <span className="status-bar__value">local</span>
-      </div>
-      {onEdit && (
-        <button
-          className="status-bar__btn"
-          onClick={onEdit}
-          title="Edit a file in VFS"
-          style={{
-            background: 'transparent',
-            border: '1px solid var(--border, #333366)',
-            color: 'var(--text-dim)',
-            padding: '2px 10px',
-            borderRadius: '3px',
-            cursor: 'pointer',
-            fontSize: '12px',
-            marginLeft: '8px',
-          }}
-        >
-          ✏️ Edit File
-        </button>
-      )}
-      {onImport && (
-        <button
-          className="status-bar__btn"
-          onClick={onImport}
-          title="Import VFS snapshot"
-          style={{
-            background: 'transparent',
-            border: '1px solid var(--border, #333366)',
-            color: 'var(--text-dim)',
-            padding: '2px 10px',
-            borderRadius: '3px',
-            cursor: 'pointer',
-            fontSize: '12px',
-            marginLeft: '8px',
-          }}
-        >
-          📥 Import
-        </button>
-      )}
-      {onExport && (
-        <button
-          className="status-bar__btn"
-          onClick={onExport}
-          title="Export VFS snapshot"
-          style={{
-            background: 'transparent',
-            border: '1px solid var(--border, #333366)',
-            color: 'var(--text-dim)',
-            padding: '2px 10px',
-            borderRadius: '3px',
-            cursor: 'pointer',
-            fontSize: '12px',
-            marginLeft: '4px',
-          }}
-        >
-          📤 Export
-        </button>
-      )}
-    </div>
-  );
+const STATE_LABEL: Record<GuestState, string> = {
+  booting: 'booting',
+  ready: 'running',
+  off: 'powered off',
+  error: 'failed',
 };
+
+function formatUptime(ms: number): string {
+  const total = Math.floor(ms / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return minutes ? `${minutes}m ${seconds}s` : `${seconds}s`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const formatMemory = (mib: number): string =>
+  mib >= 1024 ? `${(mib / 1024).toFixed(mib % 1024 === 0 ? 0 : 1)} GiB` : `${mib} MiB`;
+
+export const StatusBar: React.FC<StatusBarProps> = ({
+  state,
+  stats,
+  memoryMiB,
+  notice,
+  onReboot,
+  onWipe,
+}) => (
+  <div className="status-bar">
+    <div className="status-bar__item">
+      <span className={`status-bar__dot status-bar__dot--${state}`} />
+      <span className="status-bar__label">guest:</span>
+      <span className="status-bar__value">alpine</span>
+    </div>
+    <div className="status-bar__item">
+      <span className="status-bar__label">state:</span>
+      <span className="status-bar__value">{STATE_LABEL[state]}</span>
+    </div>
+    {stats && state === 'ready' && (
+      <>
+        <div className="status-bar__item">
+          <span className="status-bar__label">cpus:</span>
+          <span className="status-bar__value">{stats.cpus}</span>
+        </div>
+        {memoryMiB !== null && (
+          <div className="status-bar__item">
+            <span className="status-bar__label">mem:</span>
+            <span className="status-bar__value">{formatMemory(memoryMiB)}</span>
+          </div>
+        )}
+        <div className="status-bar__item">
+          <span className="status-bar__label">up:</span>
+          <span className="status-bar__value">{formatUptime(stats.uptimeMs)}</span>
+        </div>
+        <div className="status-bar__item">
+          <span className="status-bar__label">disk writes:</span>
+          <span className="status-bar__value">{formatBytes(stats.block.bytesWritten)}</span>
+        </div>
+      </>
+    )}
+    <div className="status-bar__spacer" />
+    {notice && <span className="status-bar__value status-bar__value--notice">{notice}</span>}
+    <button className="status-bar__btn" onClick={onReboot}>
+      Reboot
+    </button>
+    <button className="status-bar__btn status-bar__btn--danger" onClick={onWipe}>
+      Reset disk
+    </button>
+  </div>
+);

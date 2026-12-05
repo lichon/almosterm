@@ -1,0 +1,178 @@
+import {
+  MemoryFs,
+  checkSupport,
+  createKernel,
+  resetDataDisk,
+  type InstanceStats,
+  type KernelHandle,
+  type NetSpec,
+  type Pty,
+} from 'unkernel/web';
+import kernelUrl from 'unkernel/unkernel.wasm?url';
+import { CPUS, DATA_DISK, DISTRO_URL, HOST_DIR, MEMORY_MIB, WISP_SERVERS } from './config';
+
+export interface GuestSize {
+  cols: number;
+  rows: number;
+}
+
+export interface GuestEvents {
+  /** Everything the shell prints. */
+  output: (chunk: Uint8Array) => void;
+  /** The guest stopped on its own: poweroff, halt, panic or trap. */
+  exit: (reason: string) => void;
+  /** Kernel console output, kept for diagnostics only. */
+  console: (line: string) => void;
+}
+
+export interface Guest {
+  /** Memory the worker got, in MiB. */
+  readonly memoryMiB: number;
+  write(data: string): void;
+  resize(cols: number, rows: number): void;
+  /** Hand a host file to the guest; returns the path it has there. */
+  putFile(name: string, bytes: Uint8Array): string;
+  stats(): InstanceStats | null;
+  /** Ask the guest to flush its file systems to the persistent disk. */
+  sync(): Promise<void>;
+  shutdown(): Promise<void>;
+  /** Stop the guest, wipe its persistent disk and reload the page. */
+  wipe(): Promise<void>;
+}
+
+export class UnsupportedBrowserError extends Error {}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function pump(
+  pty: Pty,
+  onChunk: (chunk: Uint8Array) => void,
+  events: GuestEvents,
+): Promise<void> {
+  const reader = pty.output.getReader();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        onChunk(value);
+        events.output(value);
+      }
+    }
+  } catch {
+    // The pty errored (the guest died); `ended` says why.
+  }
+}
+
+/** Boot the guest and start a login shell on a pty. */
+export async function bootGuest(events: GuestEvents, size: GuestSize): Promise<Guest> {
+  const support = await checkSupport();
+  if (!support.ok) {
+    throw new UnsupportedBrowserError(
+      `This browser cannot run the Linux guest:\n${support.problems.join('\n')}`,
+    );
+  }
+
+  const host = new MemoryFs();
+  const net: NetSpec = {
+    kind: 'net',
+    backend: { kind: 'wisp', servers: WISP_SERVERS },
+  };
+
+  // The kernel runs in a worker: several CPUs need their own threads on shared
+  // memory, which a page's main thread cannot host. The worker builds the disks
+  // and the network from specs, so neither is a host object here.
+  const vm: KernelHandle = await createKernel({
+    kernel: kernelUrl,
+    distro: DISTRO_URL,
+    disks: [{ kind: 'data', template: 'bundled', name: DATA_DISK }],
+    net,
+    mounts: { [HOST_DIR]: host },
+    cpus: CPUS,
+    memoryMiB: MEMORY_MIB,
+    worker: true,
+    log: (message) => console.debug('[unkernel]', message),
+    onDiskError: (_index, error) => console.error('disk write failed:', error),
+  });
+
+  // The kernel console is noise for a user, but the only clue when boot fails.
+  let consoleTail: string[] = [];
+  vm.onOutput((bytes) => {
+    const text = new TextDecoder().decode(bytes);
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      consoleTail = [...consoleTail.slice(-49), line];
+      events.console(line);
+    }
+  });
+
+  let pty: Pty;
+  try {
+    pty = await vm.spawn(undefined, undefined, { cols: size.cols, rows: size.rows });
+  } catch (error) {
+    const tail = consoleTail.slice(-8).join('\n');
+    await vm.stop().catch(() => {});
+    throw new Error(`${(error as Error).message}${tail ? `\n\n${tail}` : ''}`);
+  }
+
+  // The guest's prompt script reads the terminal while it measures the cursor
+  // (DSR), so keystrokes typed before the shell reads are swallowed. Send an
+  // empty line until the pty answers with a fresh prompt: from then on input
+  // lands in the shell.
+  let chunks = 0;
+  void pump(
+    pty,
+    () => {
+      chunks += 1;
+    },
+    events,
+  );
+  const deadline = Date.now() + 8000;
+  while (chunks === 0 && Date.now() < deadline) await sleep(50);
+  while (Date.now() < deadline) {
+    const before = chunks;
+    await pty.write('\n').catch(() => {});
+    await sleep(120);
+    if (chunks > before) break;
+  }
+
+  void pty.ended.then(
+    (end) => events.exit(end.type === 'exit' ? `exit ${end.code}` : end.type),
+    (error) => events.exit(error instanceof Error ? error.message : String(error)),
+  );
+
+  return {
+    memoryMiB: vm.memoryMiB,
+    write: (data) => {
+      void pty.write(data).catch(() => {});
+    },
+    resize: (cols, rows) => pty.resize(cols, rows),
+    putFile: (name, bytes) => {
+      const path = `${HOST_DIR}/${name}`;
+      host.writeFile(path, bytes);
+      return path;
+    },
+    stats: () => {
+      try {
+        return vm.stats();
+      } catch {
+        return null;
+      }
+    },
+    sync: async () => {
+      await vm.sync({ timeout: 2000 }).catch(() => {});
+    },
+    shutdown: async () => {
+      await pty.close().catch(() => {});
+      await vm.sync({ timeout: 2000 }).catch(() => {});
+      await vm.stop().catch(() => {});
+    },
+    wipe: async () => {
+      await pty.close().catch(() => {});
+      await vm.sync({ timeout: 2000 }).catch(() => {});
+      await vm.stop().catch(() => {});
+      await resetDataDisk({ name: DATA_DISK });
+      location.reload();
+    },
+  };
+}

@@ -44,3 +44,6 @@ coverage/
 tmp/
 temp/
 *.tmp
+
+# Guest image (scripts/fetch-distro.mjs)
+public/distros/
