@@ -56,7 +56,7 @@ const COMMANDS: Record<string, LocalCommand> = {
   },
   config: {
     usage: '#config [name [value]]',
-    summary: 'Show or set the Supabase room settings (default clears one)',
+    summary: 'Show or set the machine and room settings (default resets one)',
     run: (args, context) => {
       const { config } = context;
       const [name = '', ...value] = args.trim().split(/\s+/).filter(Boolean);

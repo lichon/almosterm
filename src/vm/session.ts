@@ -9,7 +9,8 @@ import {
   type Pty,
 } from 'unkernel/web';
 import kernelUrl from 'unkernel/unkernel.wasm?url';
-import { CPUS, DATA_DISK, DISTRO_URL, HOST_DIR, MEMORY_MIB, WISP_SERVERS } from './config';
+import { DATA_DISK, DISTRO_URL, HOST_DIR } from './config';
+import type { BootSettings } from './settings';
 
 export interface GuestSize {
   cols: number;
@@ -65,7 +66,11 @@ async function pump(
 }
 
 /** Boot the guest and start a login shell on a pty. */
-export async function bootGuest(events: GuestEvents, size: GuestSize): Promise<Guest> {
+export async function bootGuest(
+  events: GuestEvents,
+  size: GuestSize,
+  boot: BootSettings,
+): Promise<Guest> {
   const support = await checkSupport();
   if (!support.ok) {
     throw new UnsupportedBrowserError(
@@ -76,7 +81,7 @@ export async function bootGuest(events: GuestEvents, size: GuestSize): Promise<G
   const host = new MemoryFs();
   const net: NetSpec = {
     kind: 'net',
-    backend: { kind: 'wisp', servers: WISP_SERVERS },
+    backend: { kind: 'wisp', servers: boot.servers },
   };
 
   // The kernel runs in a worker: several CPUs need their own threads on shared
@@ -88,8 +93,8 @@ export async function bootGuest(events: GuestEvents, size: GuestSize): Promise<G
     disks: [{ kind: 'data', template: 'bundled', name: DATA_DISK }],
     net,
     mounts: { [HOST_DIR]: host },
-    cpus: CPUS,
-    memoryMiB: MEMORY_MIB,
+    cpus: boot.cpus,
+    memoryMiB: boot.memoryMiB,
     worker: true,
     log: (message) => console.debug('[unkernel]', message),
     onDiskError: (_index, error) => console.error('disk write failed:', error),

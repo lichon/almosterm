@@ -2,7 +2,7 @@
 // e2e: `#config` shows, sets, persists and clears the Supabase room settings,
 // and the status bar reflects the room. No Supabase project is needed: with the
 // url and key unset the room stays off.
-import { BOOT_BUDGET_MS, check, launchApp, report } from './harness.mjs';
+import { BOOT_BUDGET_MS, check, launchApp, report, sleep } from './harness.mjs';
 
 const app = await launchApp().catch((error) => {
   check(error.message, false);
@@ -12,6 +12,17 @@ const app = await launchApp().catch((error) => {
 
 const statusBar = () => app.evaluate(`document.querySelector('.status-bar')?.textContent ?? ''`);
 const stored = () => app.evaluate(`localStorage.getItem('almosterm.room')`);
+const storedVm = () => app.evaluate(`localStorage.getItem('almosterm.vm')`);
+
+/** `#reload` replaces the document; wait for the new one, not the old one's answer. */
+async function reloaded(before) {
+  for (let i = 0; i < 100; i++) {
+    const origin = await app.evaluate('performance.timeOrigin').catch(() => undefined);
+    if (origin && origin !== before) return;
+    await sleep(100);
+  }
+  throw new Error('the page did not reload');
+}
 
 try {
   await app.waitForState('ready');
@@ -36,15 +47,39 @@ try {
   await app.waitForScreen('toast = off', BOOT_BUDGET_MS);
   check('#config turns the message toast off', true);
 
+  await app.type('#config cpus 2\n');
+  await app.waitForScreen('cpus = 2 · #reload to apply', BOOT_BUDGET_MS);
+  check('#config sizes the guest and asks for a reload', true);
+
+  await app.type('#config cpus 99\n');
+  await app.waitForScreen('cpus takes 1 to 16', BOOT_BUDGET_MS);
+  check('#config rejects an impossible CPU count', true);
+
+  await app.type('#config mem 512m\n');
+  await app.waitForScreen('mem = 512 MiB · #reload to apply', BOOT_BUDGET_MS);
+  check('#config stores memory as MiB', true);
+
+  await app.type('#config wisp nope\n');
+  await app.waitForScreen('wisp takes ws:// or wss://', BOOT_BUDGET_MS);
+  check('#config rejects an endpoint that is not a Wisp server', true);
+
   await app.type('#config\n');
   await app.waitForScreen('supabase-url', BOOT_BUDGET_MS);
   const listing = await app.screen();
   check(
     '#config lists every setting',
-    ['supabase-url', 'supabase-key', 'supabase-room', 'tts', 'toast', 'room'].every((field) =>
-      listing.includes(field),
-    ),
-    listing.split('\n').filter(Boolean).slice(-6).join(' | ').slice(0, 200),
+    [
+      'wisp',
+      'cpus',
+      'mem',
+      'supabase-url',
+      'supabase-key',
+      'supabase-room',
+      'tts',
+      'toast',
+      'room',
+    ].every((field) => listing.includes(field)),
+    listing.split('\n').filter(Boolean).slice(-9).join(' | ').slice(0, 240),
   );
 
   const saved = await stored();
@@ -53,6 +88,24 @@ try {
     (saved?.includes('alerts') && saved?.includes('"tts":true') && saved?.includes('"toast":false')) ??
       false,
     String(saved).slice(0, 120),
+  );
+  const savedVm = await storedVm();
+  check(
+    'the machine settings are persisted',
+    (savedVm?.includes('"cpus":"2"') && savedVm?.includes('"mem":"512"') && savedVm?.includes('"wisp":""')) ??
+      false,
+    String(savedVm).slice(0, 120),
+  );
+
+  const before = await app.evaluate('performance.timeOrigin');
+  await app.type('#reload\n');
+  await reloaded(before);
+  await app.waitForState('ready');
+  const rebooted = await statusBar();
+  check(
+    'the guest boots with the configured CPUs and memory',
+    /cpus:2(?!\d)/.test(rebooted) && rebooted.includes('mem:512 MiB'),
+    rebooted.slice(0, 160),
   );
 
   await app.type('#c\n');
@@ -65,6 +118,10 @@ try {
   await app.waitForScreen('supabase-room = (unset)', BOOT_BUDGET_MS);
   check('#config default clears a room', true);
   check('the status bar drops the room', !/room:/.test(await statusBar()));
+
+  await app.type('#config cpus default\n');
+  await app.waitForScreen('(default) · #reload to apply', BOOT_BUDGET_MS);
+  check('#config default restores the build CPUs', true);
 
   check('no page errors', app.pageErrors.length === 0, app.pageErrors.join(' | ').slice(0, 300));
 } finally {

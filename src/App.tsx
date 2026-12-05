@@ -18,6 +18,17 @@ import {
   type RoomSettings,
 } from './room/settings';
 import { RoomSession, describeRoom, type RoomMessage, type RoomState } from './room/session';
+import {
+  VM_FIELDS,
+  VM_FIELD_RULE,
+  applyVmField,
+  describeVmField,
+  loadVmSettings,
+  resolveBoot,
+  saveVmSettings,
+  type VmField,
+  type VmSettings,
+} from './vm/settings';
 import { speak } from './speech';
 import './styles/terminal.css';
 
@@ -29,6 +40,8 @@ const App: React.FC = () => {
   const [stats, setStats] = useState<InstanceStats | null>(null);
   const [memoryMiB, setMemoryMiB] = useState<number | null>(null);
   const [room, setRoom] = useState<RoomSettings>(loadRoomSettings);
+  /** Boot settings from `#config`; read once, when the guest boots. */
+  const [vm, setVm] = useState<VmSettings>(loadVmSettings);
   const [roomState, setRoomState] = useState<RoomState>({ status: 'off' });
   const [roomMessage, setRoomMessage] = useState<RoomMessage | null>(null);
 
@@ -61,6 +74,7 @@ const App: React.FC = () => {
         console: () => {},
       },
       sizeRef.current,
+      resolveBoot(vm),
     )
       .then((guest) => {
         if (cancelled) {
@@ -172,9 +186,18 @@ const App: React.FC = () => {
         reload: handleReboot,
         notify,
         config: {
-          names: ROOM_FIELDS,
-          describe: (name) => describeRoomField(name as RoomField, room),
+          names: [...VM_FIELDS, ...ROOM_FIELDS],
+          describe: (name) =>
+            isVmField(name) ? describeVmField(name, vm) : describeRoomField(name as RoomField, room),
           set: (name, value) => {
+            if (isVmField(name)) {
+              const next = applyVmField(vm, name, value);
+              if (!next) return `${name} ${VM_FIELD_RULE[name]}`;
+              saveVmSettings(next);
+              setVm(next);
+              const changed = next[name] !== vm[name];
+              return `${name} = ${describeVmField(name, next)}${changed ? ' · #reload to apply' : ''}`;
+            }
             const field = name as RoomField;
             const next = applyRoomField(room, field, value);
             if (!next) return `${name} takes on or off`;
@@ -257,3 +280,8 @@ const App: React.FC = () => {
 };
 
 export default App;
+
+/** A `#config` name that belongs to the machine rather than to the room. */
+function isVmField(name: string): name is VmField {
+  return (VM_FIELDS as readonly string[]).includes(name);
+}

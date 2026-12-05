@@ -11,7 +11,7 @@ export const DISTRO_URL: string =
 const params = new URLSearchParams(location.search);
 
 /** `2g`, `512m` or plain MiB → MiB, clamped to something a browser can give. */
-function toMiB(text: string | null | undefined): number | null {
+export function toMiB(text: string | null | undefined): number | null {
   if (!text) return null;
   const match = /^\s*(\d+(?:\.\d+)?)\s*([gm])?\s*$/i.exec(text);
   if (!match) return null;
@@ -21,7 +21,7 @@ function toMiB(text: string | null | undefined): number | null {
 }
 
 /** unkernel's MAX_CPUS; more than this boots on the limit. */
-const MAX_CPUS = 16;
+export const MAX_CPUS = 16;
 
 /** Guest CPUs: ?cpus=8, else VITE_CPUS, else 4. */
 export const CPUS: number = Math.min(

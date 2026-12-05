@@ -21,7 +21,8 @@ on a pty that [xterm.js](https://xtermjs.org/) is wired straight into.
   survives reloads; **Reset disk** starts over
 - **Drag & drop** — drop a file on the terminal and it lands in the guest's
   `/mnt/host/`
-- **Sized at boot** — 4 CPUs and 1 GiB by default, `?cpus=8&mem=2g` to change
+- **Sized at boot** — 4 CPUs and 1 GiB by default, `#config cpus 2` / `#config mem 2g`
+  (or `?cpus=8&mem=2g` on the URL) to change, applied on the next reboot
   (shown in the status bar)
 - **xterm.js ergonomics** — fit on resize (SIGWINCH), copy on select, clickable links
 - **Local commands** — a `#` at the prompt is handled by the page, not the guest:
@@ -41,7 +42,7 @@ Ctrl+C drops it, backspace over the `#` leaves it.
 | `#help` | List the local commands |
 | `#reload` | Shut the guest down cleanly (disks flushed) and reload the page |
 | `#tts [text]` | Speak `text` with the browser's speech synthesis, or the visible screen when no text is given |
-| `#config [name [value]]` | Show or set the Supabase Realtime room settings; `#config` alone prints them all |
+| `#config [name [value]]` | Show or set the machine (Wisp servers, CPUs, memory) and room settings; `#config` alone prints them all |
 | `#c <text>` | Send `text` into the joined Supabase room |
 
 ### Supabase Realtime room
@@ -112,7 +113,20 @@ npm run cf-deploy
 
 ## Configuration
 
-The machine is sized at boot: `?cpus=8&mem=2g` on the URL, or build-time defaults.
+The machine is sized at boot: `#config` in the page, `?cpus=8&mem=2g` on the
+URL, or build-time defaults — in that order, so an unset setting keeps exactly
+the default below.
+
+`#config` names for the machine; a change applies on `#reload`, and `default`
+restores the value from the URL or the build:
+
+```
+#config wisp wss://wisp.ttysvc.cc,wss://backup.example   # raced, first to answer wins
+#config cpus 2                                          # 1–16
+#config mem 2g                                          # 128m–8g, stored as MiB
+```
+
+The URL parameter and build-time values it falls back to:
 
 | URL parameter | Default | Does |
 | --- | --- | --- |
@@ -125,8 +139,8 @@ Build-time, through Vite env vars (see `.env.example`):
 | --- | --- | --- |
 | `VITE_WISP_URL` | `wss://wisp.ttysvc.cc` | Wisp endpoint(s) for the guest's network; comma-separated, raced |
 | `VITE_DISTRO_URL` | `distros/alpine.erofs` next to the app | Guest image (erofs with an aarch64 userland) |
-| `VITE_CPUS` | `4` | Default guest CPUs, overridden by `?cpus=` |
-| `VITE_MEMORY_MIB` | `1024` | Default guest memory, overridden by `?mem=` |
+| `VITE_CPUS` | `4` | Default guest CPUs, overridden by `?cpus=` and `#config cpus` |
+| `VITE_MEMORY_MIB` | `1024` | Default guest memory, overridden by `?mem=` and `#config mem` |
 | `VITE_SUPABASE_URL` | none | Realtime project URL, until `#config supabase-url` sets one |
 | `VITE_SUPABASE_KEY` | none | Realtime anon/publishable key, until `#config supabase-key` sets one |
 | `VITE_SUPABASE_ROOM` | none | Realtime room to join, until `#config supabase-room` sets one |
@@ -159,6 +173,8 @@ xterm.js ──keys──▶ pty.write()                 src/components/Terminal
 
 - `src/vm/session.ts` — boots the kernel, spawns the login shell on a pty,
   streams bytes, handles resize, shutdown, disk reset
+- `src/vm/settings.ts` — the machine's `#config` values (Wisp servers, CPUs,
+  memory) and what they resolve to when unset
 - `src/components/Terminal.tsx` — xterm.js ↔ pty; no line editing here, the
   shell owns the prompt
 - `src/vm/localCommands.ts` — `#reload`, `#tts`, `#config`, `#help`: input lines
@@ -189,8 +205,8 @@ E2E_QUERY='?cpus=2&mem=2g' node scripts/e2e/browser-boot.mjs   # URL overrides
   the `/mnt/host` mount, and HTTPS from inside the guest over Wisp
 - `scripts/e2e/image-cache.mjs` — a reload revalidates the guest image (bytes on
   the wire, not the whole 4 MB)
-- `scripts/e2e/local-config.mjs` — `#config` sets, lists, persists and clears the
-  room settings, and the status bar follows
+- `scripts/e2e/local-config.mjs` — `#config` sets, lists, persists and resets the
+  machine and room settings, the reload boots with them, and the status bar follows
 
 The browser tests drive Chrome over CDP from Node (no Playwright); each case has
 a 10 s budget. Set `CHROME_PATH` if Chrome is not in a standard location.
