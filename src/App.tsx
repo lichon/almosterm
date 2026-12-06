@@ -18,6 +18,7 @@ import {
   type RoomSettings,
 } from './room/settings';
 import { RoomSession, describeRoom, type RoomMessage, type RoomState } from './room/session';
+import { runRoomCommand } from './room/commands';
 import {
   VM_FIELDS,
   VM_FIELD_RULE,
@@ -133,6 +134,9 @@ const App: React.FC = () => {
         if (toastRef.current) setRoomMessage(message);
         // The title is the sender or a bark headline: the body is what to hear.
         if (ttsRef.current) speak(message.text);
+        // A `#` line from another member is typed into the guest and run.
+        const guest = guestRef.current;
+        if (guest) runRoomCommand(message, (data) => guest.write(data));
       },
     });
     session.start();

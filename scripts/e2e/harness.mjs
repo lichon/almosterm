@@ -203,6 +203,13 @@ export async function launchApp() {
     return {
       evaluate,
       type,
+      /** Press one key with modifiers: `pressKey('u', 'KeyU', 2)` is Ctrl+U. */
+      async pressKey(key, code, modifiers = 0) {
+        await evaluate(`document.querySelector('.xterm-helper-textarea')?.focus()`);
+        const base = { key, code, modifiers, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) };
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+      },
       state,
       screen,
       waitForState,

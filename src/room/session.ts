@@ -41,7 +41,7 @@ const REBUILD_CLOSED_MS = 3000;
 const SEEN_LIMIT = 100;
 
 /** What other room members see as this page's name. */
-const SENDER = 'almosterm';
+export const SENDER = 'almosterm';
 
 export class RoomSession {
   private client: SupabaseClient | null = null;

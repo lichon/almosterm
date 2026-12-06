@@ -45,6 +45,9 @@ Ctrl+C drops it, backspace over the `#` leaves it.
 | `#config [name [value]]` | Show or set the machine (Wisp servers, CPUs, memory) and room settings; `#config` alone prints them all |
 | `#c <text>` | Send `text` into the joined Supabase room |
 
+The same commands also run when a room message's text starts with `#` — see
+[Commands from the room](#commands-from-the-room).
+
 ### Supabase Realtime room
 
 `#config` joins the same room the bark clients use — the channel
@@ -79,6 +82,30 @@ timestamp), so a message typed here reaches every other member of the room:
 It only sends while the room is connected; otherwise it says why
 (`no room joined`, `the room is not connected`). The room's own copy is not
 re-toasted or re-spoken, because broadcasts are received from others only.
+
+### Commands from the room
+
+A message arriving in the room is not only shown: when its text starts with
+`#`, the rest of the line is typed into the guest and run as a shell command,
+so a phone (the bark clients, say) can drive the VM — `#ls /etc`, `#apk add jq`,
+`#df -h` from anywhere. Only the first line of a frame is used, and the `#` is
+the marker, not part of the command.
+
+```
+#ls -la /                    # from a phone: the guest lists its root
+#echo build $((1+1))         # from a phone: the guest answers `build 2`
+```
+
+The command lands on whatever the guest is showing, exactly like typing it
+there — including a command that is still running, which receives the line on
+its stdin. To keep the injected command from being glued onto something
+half-typed at the prompt, the page kills the current input line (Ctrl+U) before
+typing it; anything already typed there is lost.
+
+Two cautions. Anyone who can broadcast into the joined room can run commands in
+the guest, so only join rooms you trust — there is no allow-list, and the guest
+has the network and a persistent disk. And a command sent by another `almosterm`
+page is ignored, because every page broadcasts under that same name.
 
 The client speaks Realtime protocol **1.0.0**, the same JSON wire format the
 bark clients use: a broadcast leaves the browser as a text frame carrying
