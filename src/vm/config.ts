@@ -1,7 +1,12 @@
+/** `http://host/wisp/` → `ws://host/wisp/`: an endpoint written as its web URL. */
+export function wispUrl(server: string): string {
+  return server.replace(/^http(s?):\/\//i, 'ws$1://');
+}
+
 /** Wisp endpoints the guest's network goes through (comma-separated in the env). */
 export const WISP_SERVERS: string[] = (import.meta.env.VITE_WISP_URL ?? 'wss://wisp.ttysvc.cc')
   .split(',')
-  .map((server) => server.trim())
+  .map((server) => wispUrl(server.trim()))
   .filter(Boolean);
 
 /** Alpine image, fetched next to the app by scripts/fetch-distro.mjs. */

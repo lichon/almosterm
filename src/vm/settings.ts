@@ -5,7 +5,7 @@
  *
  * They are read when the guest boots, so a change takes effect on `#reload`.
  */
-import { CPUS, MAX_CPUS, MEMORY_MIB, WISP_SERVERS, toMiB } from './config';
+import { CPUS, MAX_CPUS, MEMORY_MIB, WISP_SERVERS, toMiB, wispUrl } from './config';
 
 export interface VmSettings {
   /** Comma-separated Wisp endpoints; empty keeps `VITE_WISP_URL`. */
@@ -89,7 +89,7 @@ export function applyVmField(settings: VmSettings, field: VmField, raw: string):
   switch (field) {
     case 'wisp': {
       if (cleared) return { ...settings, wisp: '' };
-      const servers = splitServers(text);
+      const servers = splitServers(text).map(wispUrl);
       const usable = servers.length > 0 && servers.every((server) => /^wss?:\/\//i.test(server));
       return usable ? { ...settings, wisp: servers.join(',') } : null;
     }
@@ -109,7 +109,7 @@ export function applyVmField(settings: VmSettings, field: VmField, raw: string):
 
 /** What a rejected value for `field` should say. */
 export const VM_FIELD_RULE: Record<VmField, string> = {
-  wisp: `takes ws:// or wss:// URLs, comma-separated (default restores ${WISP_SERVERS.join(',')})`,
+  wisp: `takes ws://, wss://, http:// or https:// URLs, comma-separated (default restores ${WISP_SERVERS.join(',')})`,
   cpus: `takes 1 to ${MAX_CPUS} (default restores ${CPUS})`,
   mem: `takes 128m to 8g, or MiB (default restores ${MEMORY_MIB} MiB)`,
 };

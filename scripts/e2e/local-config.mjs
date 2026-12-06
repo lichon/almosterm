@@ -60,8 +60,23 @@ try {
   check('#config stores memory as MiB', true);
 
   await app.type('#config wisp nope\n');
-  await app.waitForScreen('wisp takes ws:// or wss://', BOOT_BUDGET_MS);
+  await app.waitForScreen('wisp takes ws://, wss://, http:// or https://', BOOT_BUDGET_MS);
   check('#config rejects an endpoint that is not a Wisp server', true);
+
+  await app.type('#config wisp http://a.example/wisp,https://b.example/\n');
+  await app.waitForScreen('wisp = ws://a.example/wisp,wss://b.example/', BOOT_BUDGET_MS);
+  check('#config takes http(s) endpoints with their path as ws(s)', true);
+
+  const savedWisp = await storedVm();
+  check(
+    'a web URL endpoint is persisted as its ws(s) form',
+    savedWisp?.includes('"wisp":"ws://a.example/wisp,wss://b.example/"') ?? false,
+    String(savedWisp).slice(0, 120),
+  );
+
+  await app.type('#config wisp default\n');
+  await app.waitForScreen('(default) · #reload to apply', BOOT_BUDGET_MS);
+  check('#config default restores the build Wisp servers', true);
 
   await app.type('#config\n');
   await app.waitForScreen('supabase-url', BOOT_BUDGET_MS);

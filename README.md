@@ -153,6 +153,11 @@ restores the value from the URL or the build:
 #config mem 2g                                          # 128m–8g, stored as MiB
 ```
 
+A Wisp endpoint can be given as its web URL: `http://` and `https://` connect
+as `ws://` and `wss://` with the same host and path, so
+`#config wisp https://wisp.example.com/proxy` races
+`wss://wisp.example.com/proxy`.
+
 The URL parameter and build-time values it falls back to:
 
 | URL parameter | Default | Does |
@@ -164,7 +169,7 @@ Build-time, through Vite env vars (see `.env.example`):
 
 | Variable | Default | Does |
 | --- | --- | --- |
-| `VITE_WISP_URL` | `wss://wisp.ttysvc.cc` | Wisp endpoint(s) for the guest's network; comma-separated, raced |
+| `VITE_WISP_URL` | `wss://wisp.ttysvc.cc` | Wisp endpoint(s) for the guest's network; comma-separated, raced; `http(s)://` is taken as `ws(s)://` |
 | `VITE_DISTRO_URL` | `distros/alpine.erofs` next to the app | Guest image (erofs with an aarch64 userland) |
 | `VITE_CPUS` | `4` | Default guest CPUs, overridden by `?cpus=` and `#config cpus` |
 | `VITE_MEMORY_MIB` | `1024` | Default guest memory, overridden by `?mem=` and `#config mem` |
