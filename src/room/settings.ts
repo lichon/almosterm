@@ -12,12 +12,21 @@ export interface RoomSettings {
   room: string;
   /** Speak each arriving message with the browser's speech synthesis. */
   tts: boolean;
+  /** Speech rate for `tts`, from 0.1 to 10 (the Web Speech API's range). */
+  ttsSpeed: number;
   /** Show each arriving message as a toast over the terminal. */
   toast: boolean;
 }
 
 /** The names `#config` accepts, in the order it prints them. */
-export const ROOM_FIELDS = ['supabase-url', 'supabase-key', 'supabase-room', 'tts', 'toast'] as const;
+export const ROOM_FIELDS = [
+  'supabase-url',
+  'supabase-key',
+  'supabase-room',
+  'tts',
+  'tts-speed',
+  'toast',
+] as const;
 export type RoomField = (typeof ROOM_FIELDS)[number];
 
 const STORAGE_KEY = 'almosterm.room';
@@ -27,6 +36,7 @@ const PROPERTY: Record<RoomField, keyof RoomSettings> = {
   'supabase-key': 'key',
   'supabase-room': 'room',
   tts: 'tts',
+  'tts-speed': 'ttsSpeed',
   toast: 'toast',
 };
 
@@ -48,6 +58,7 @@ const DEFAULTS: RoomSettings = {
   key: (import.meta.env.VITE_SUPABASE_KEY ?? '').trim(),
   room: normalizeRoom(import.meta.env.VITE_SUPABASE_ROOM ?? ''),
   tts: false,
+  ttsSpeed: 2,
   toast: true,
 };
 
@@ -76,6 +87,7 @@ export function loadRoomSettings(): RoomSettings {
         key: saved.key ?? DEFAULTS.key,
         room: saved.room ?? DEFAULTS.room,
         tts: saved.tts ?? DEFAULTS.tts,
+        ttsSpeed: saved.ttsSpeed ?? DEFAULTS.ttsSpeed,
         toast: saved.toast ?? DEFAULTS.toast,
       };
     }
@@ -99,6 +111,8 @@ export function describeRoomField(field: RoomField, settings: RoomSettings): str
     case 'tts':
     case 'toast':
       return settings[PROPERTY[field]] ? 'on' : 'off';
+    case 'tts-speed':
+      return String(settings.ttsSpeed);
     case 'supabase-url':
       return settings.url || '(unset)';
     case 'supabase-key':
@@ -111,7 +125,7 @@ export function describeRoomField(field: RoomField, settings: RoomSettings): str
 /**
  * Set one field from `#config`. `default` clears it, so the room can be left
  * without losing the other values. Returns null when the value is not accepted
- * (only the on/off switches can reject one).
+ * (the on/off switches and the speech rate can reject one).
  */
 export function applyRoomField(
   settings: RoomSettings,
@@ -125,6 +139,11 @@ export function applyRoomField(
     const on = parseSwitch(text);
     return on === null ? null : { ...settings, [PROPERTY[field]]: on };
   }
+  if (field === 'tts-speed') {
+    if (cleared) return { ...settings, ttsSpeed: DEFAULTS.ttsSpeed };
+    const speed = parseSpeed(text);
+    return speed === null ? null : { ...settings, ttsSpeed: speed };
+  }
   const value = cleared
     ? ''
     : field === 'supabase-url'
@@ -133,6 +152,13 @@ export function applyRoomField(
         ? normalizeRoom(text)
         : text;
   return { ...settings, [PROPERTY[field]]: value };
+}
+
+/** A speech rate within the Web Speech API's 0.1–10 range, or null. */
+function parseSpeed(raw: string): number | null {
+  const speed = Number(raw);
+  if (!Number.isFinite(speed) || speed < 0.1 || speed > 10) return null;
+  return speed;
 }
 
 /** `on`/`off` and their common spellings, or null for anything else. */

@@ -37,6 +37,8 @@ export interface LocalCommandContext {
   config: LocalConfig;
   /** The room `#c` sends into. */
   channel: LocalChannel;
+  /** The speech rate `#tts` reads at, matching the `tts-speed` setting. */
+  ttsSpeed(): number;
 }
 
 interface LocalCommand {
@@ -94,7 +96,7 @@ const COMMANDS: Record<string, LocalCommand> = {
     usage: '#tts [text]',
     summary: 'Read text out loud, or the screen when no text is given',
     run: (args, context) => {
-      const said = speak(args || context.screen());
+      const said = speak(args || context.screen(), context.ttsSpeed());
       if (said === 'empty') return 'nothing to read out';
       if (said === 'unsupported') return 'this browser has no speech synthesis';
     },

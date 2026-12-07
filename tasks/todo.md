@@ -64,3 +64,29 @@ half-erased glyph on screen and could split a surrogate pair.
   guest CJK backspace/Delete verified against the real busybox ash shell.
 - The guest pty path was never broken — busybox ash edits CJK correctly; only the
   page's own `#` line editor was.
+
+---
+
+# Feature: configurable `tts-speed` (default 2.0)
+
+Goal: the speech rate used for room messages and `#tts` is a setting, default 2.0.
+
+## Changes
+- `src/speech.ts`: `speak(text, rate?)` sets `utterance.rate` when a finite rate is given.
+- `src/room/settings.ts`: new `ttsSpeed` field (default `2`) in `RoomSettings`,
+  `ROOM_FIELDS`, the property map, defaults, loader, `describe`, and `apply`;
+  `tts-speed` accepts a number in the Web Speech API's 0.1–10 range (`parseSpeed`,
+  mirroring the existing `cpus` range check) and is persisted with the room.
+- `src/App.tsx`: the room's `onMessage` speaks at `ttsSpeedRef`; the local-command
+  context exposes `ttsSpeed()`; the bad-value message is now field-aware.
+- `src/vm/localCommands.ts`: `#tts` reads at `context.ttsSpeed()`.
+- `scripts/e2e/local-config.mjs`: four new checks (default shows `2`, set to
+  `3.5`, non-numeric rejected, `default` resets) + the field list and persistence
+  assertion now include `tts-speed`.
+
+## Review
+- `npx tsc --noEmit` clean.
+- `local-config.mjs` 26/26 (was 22; +4). Listing shows `tts-speed 2`; persisted
+  `{"ttsSpeed":2}`. `cn-backspace.mjs` 5/5 still green on the combined tree.
+- Both call sites of `speak` pass the rate; no other callers or context
+  implementers exist.

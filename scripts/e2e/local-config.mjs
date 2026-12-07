@@ -47,6 +47,22 @@ try {
   await app.waitForScreen('toast = off', BOOT_BUDGET_MS);
   check('#config turns the message toast off', true);
 
+  await app.type('#config tts-speed\n');
+  await app.waitForScreen('tts-speed = 2', BOOT_BUDGET_MS);
+  check('#config shows the default speech rate', true);
+
+  await app.type('#config tts-speed 3.5\n');
+  await app.waitForScreen('tts-speed = 3.5', BOOT_BUDGET_MS);
+  check('#config sets the speech rate', true);
+
+  await app.type('#config tts-speed fast\n');
+  await app.waitForScreen('tts-speed takes 0.1 to 10', BOOT_BUDGET_MS);
+  check('#config rejects a non-numeric speech rate', true);
+
+  await app.type('#config tts-speed default\n');
+  await app.waitForScreen('tts-speed = 2', BOOT_BUDGET_MS);
+  check('#config resets the speech rate to the default', true);
+
   await app.type('#config cpus 2\n');
   await app.waitForScreen('cpus = 2 · #reload to apply', BOOT_BUDGET_MS);
   check('#config sizes the guest and asks for a reload', true);
@@ -91,6 +107,7 @@ try {
       'supabase-key',
       'supabase-room',
       'tts',
+      'tts-speed',
       'toast',
       'room',
     ].every((field) => listing.includes(field)),
@@ -99,8 +116,11 @@ try {
 
   const saved = await stored();
   check(
-    'the room, its speech flag and its toast flag are persisted',
-    (saved?.includes('alerts') && saved?.includes('"tts":true') && saved?.includes('"toast":false')) ??
+    'the room, its speech flag, rate and toast flag are persisted',
+    (saved?.includes('alerts') &&
+      saved?.includes('"tts":true') &&
+      saved?.includes('"ttsSpeed":2') &&
+      saved?.includes('"toast":false')) ??
       false,
     String(saved).slice(0, 120),
   );

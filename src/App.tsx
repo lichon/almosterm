@@ -52,6 +52,9 @@ const App: React.FC = () => {
   /** Read by the room handler, which must not be rebuilt when speech is toggled. */
   const ttsRef = useRef(room.tts);
   ttsRef.current = room.tts;
+  /** Same, for the speech rate. */
+  const ttsSpeedRef = useRef(room.ttsSpeed);
+  ttsSpeedRef.current = room.ttsSpeed;
   /** Same, for the toast switch. */
   const toastRef = useRef(room.toast);
   toastRef.current = room.toast;
@@ -133,7 +136,7 @@ const App: React.FC = () => {
       onMessage: (message) => {
         if (toastRef.current) setRoomMessage(message);
         // The title is the sender or a bark headline: the body is what to hear.
-        if (ttsRef.current) speak(message.text);
+        if (ttsRef.current) speak(message.text, ttsSpeedRef.current);
         // A `#` line from another member is typed into the guest and run.
         const guest = guestRef.current;
         if (guest) runRoomCommand(message, (data) => guest.write(data));
@@ -204,13 +207,14 @@ const App: React.FC = () => {
             }
             const field = name as RoomField;
             const next = applyRoomField(room, field, value);
-            if (!next) return `${name} takes on or off`;
+            if (!next) return field === 'tts-speed' ? 'tts-speed takes 0.1 to 10' : `${name} takes on or off`;
             saveRoomSettings(next);
             setRoom(next);
             return `${name} = ${describeRoomField(field, next)}`;
           },
           room: () => describeRoom(roomState, room),
         } satisfies LocalConfig,
+        ttsSpeed: () => room.ttsSpeed,
         channel: {
           send: async (text) => {
             const session = roomSession.current;
