@@ -40,3 +40,27 @@ untouched, and text without a `#` only shows in the toast.
   `echo room-command-$((1+1))` and waits for `room-command-2` — proof that the
   bridge's byte sequence runs a clean command in the guest.
 - Not covered by e2e: the socket itself (no Supabase project, as before).
+
+---
+
+# Fix: CN backspace corrupted the local `#` editor
+
+Goal: backspacing a Chinese glyph (or emoji) in a local `#` command line left a
+half-erased glyph on screen and could split a surrogate pair.
+
+## Changes
+- `src/vm/localCommands.ts`: backspace now erases the last **code point**, not
+  code unit (`[...buffer].pop()` + `join`), and echoes `\b \b` once per terminal
+  **column** the glyph occupies (`columnsOf`: East-Asian wide + emoji = 2). This
+  clears a full wide glyph and removes emoji whole.
+- `scripts/e2e/harness.mjs`: `pressKey` takes an optional explicit virtual key
+  code so named keys (Backspace=8, Delete=46) can be pressed for real.
+- `scripts/e2e/cn-backspace.mjs`: new e2e — backspace over CJK/emoji in the local
+  editor; wired into `npm run e2e`.
+
+## Review
+- `npx tsc --noEmit` clean.
+- `scripts/e2e/cn-backspace.mjs` 5/5; `local-config.mjs` 22/22 (unchanged path);
+  guest CJK backspace/Delete verified against the real busybox ash shell.
+- The guest pty path was never broken — busybox ash edits CJK correctly; only the
+  page's own `#` line editor was.

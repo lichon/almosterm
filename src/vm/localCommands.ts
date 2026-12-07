@@ -101,6 +101,23 @@ const COMMANDS: Record<string, LocalCommand> = {
   },
 };
 
+/** Terminal columns a code point covers: East Asian wide forms and emoji take two. */
+function columnsOf(char: string): number {
+  const cp = char.codePointAt(0)!;
+  const wide =
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe4f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1f64f) ||
+    (cp >= 0x1f900 && cp <= 0x1f9ff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd);
+  return wide ? 2 : 1;
+}
+
 export class LocalInput {
   /** What we forwarded to the guest since the last newline. */
   private typed = '';
@@ -154,10 +171,16 @@ export class LocalInput {
         return '\r'; // ask the shell to redraw its prompt
       case '\x7f':
       case '\b': {
-        this.context.echo('\b \b');
+        // Erase the last code point, not code unit: CJK glyphs cover two
+        // columns, so the echo must clear that many, and surrogate pairs
+        // (emoji) must go as a whole.
+        const chars = [...buffer];
+        const last = chars.pop();
+        if (last === undefined) return '';
+        this.context.echo('\b \b'.repeat(columnsOf(last)));
         // Backspacing over the `#` leaves local mode; the guest saw nothing.
-        if (buffer.length <= PREFIX.length) this.buffer = null;
-        else this.buffer = buffer.slice(0, -1);
+        if (chars.length <= PREFIX.length) this.buffer = null;
+        else this.buffer = chars.join('');
         return '';
       }
       case '\x03': // Ctrl+C drops the local line

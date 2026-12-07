@@ -203,10 +203,20 @@ export async function launchApp() {
     return {
       evaluate,
       type,
-      /** Press one key with modifiers: `pressKey('u', 'KeyU', 2)` is Ctrl+U. */
-      async pressKey(key, code, modifiers = 0) {
+      /**
+       * Press one key with modifiers: `pressKey('u', 'KeyU', 2)` is Ctrl+U.
+       * Named keys (Backspace, Delete, arrows) need their real virtual key
+       * code as the fourth argument; the default derives one from the name,
+       * which is only right for single characters.
+       */
+      async pressKey(key, code, modifiers = 0, vk) {
         await evaluate(`document.querySelector('.xterm-helper-textarea')?.focus()`);
-        const base = { key, code, modifiers, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) };
+        const base = {
+          key,
+          code,
+          modifiers,
+          windowsVirtualKeyCode: vk ?? key.toUpperCase().charCodeAt(0),
+        };
         await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base });
         await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
       },
