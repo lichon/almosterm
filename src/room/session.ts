@@ -7,7 +7,7 @@
  * text or a full Bark payload with `aps.alert`.
  */
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
-import { channelId, hostOf, type RoomSettings } from './settings';
+import { channelId, hostOf, isRoomActive, type RoomSettings } from './settings';
 
 export type RoomState =
   | { status: 'off' }
@@ -31,6 +31,24 @@ export interface RoomHandlers {
   onState(state: RoomState): void;
   onMessage(message: RoomMessage): void;
 }
+
+/**
+ * The room as a view holds it. Who owns the subscription is the host's
+ * business: a page joins it itself, the extension's guest host keeps it joined
+ * after the view that asked for it is gone.
+ */
+export interface RoomOwner {
+  /** Join, switch or leave the room to match `settings`; safe to call repeatedly. */
+  sync(settings: RoomSettings): void;
+  /** Broadcast one line; rejects when the room is not connected. */
+  send(text: string): Promise<void>;
+  /** This view is going away: stop listening. The room is not left. */
+  release(): void;
+}
+
+/** The fields that decide the channel: toggling `tts` or `toast` is no rejoin. */
+export const connectionKey = (settings: RoomSettings): string =>
+  `${settings.url}\n${settings.key}\n${settings.room}`;
 
 /** Every event name the companion clients broadcast into the room. */
 const BROADCAST_EVENTS = ['message', 'event', 'broadcast'] as const;

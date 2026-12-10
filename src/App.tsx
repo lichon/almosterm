@@ -4,7 +4,7 @@ import { Terminal, type TerminalApi } from './components/Terminal';
 import { BootScreen } from './components/BootScreen';
 import { StatusBar, type GuestState } from './components/StatusBar';
 import { RoomToast } from './components/RoomToast';
-import { bootGuest, type Guest } from './vm/session';
+import { bootGuest, ownRoom, type Guest } from './vm/session';
 import { LocalInput, type LocalCommandContext, type LocalConfig } from './vm/localCommands';
 import {
   ROOM_FIELDS,
@@ -17,8 +17,7 @@ import {
   type RoomField,
   type RoomSettings,
 } from './room/settings';
-import { RoomSession, describeRoom, type RoomMessage, type RoomState } from './room/session';
-import { runRoomCommand } from './room/commands';
+import { describeRoom, type RoomMessage, type RoomOwner, type RoomState } from './room/session';
 import {
   VM_FIELDS,
   VM_FIELD_RULE,
@@ -30,7 +29,6 @@ import {
   type VmField,
   type VmSettings,
 } from './vm/settings';
-import { speak } from './speech';
 import './styles/terminal.css';
 
 const App: React.FC = () => {
@@ -47,15 +45,9 @@ const App: React.FC = () => {
   const [roomMessage, setRoomMessage] = useState<RoomMessage | null>(null);
 
   const guestRef = useRef<Guest | null>(null);
-  /** The joined room, for `#c`. */
-  const roomSession = useRef<RoomSession | null>(null);
-  /** Read by the room handler, which must not be rebuilt when speech is toggled. */
-  const ttsRef = useRef(room.tts);
-  ttsRef.current = room.tts;
-  /** Same, for the speech rate. */
-  const ttsSpeedRef = useRef(room.ttsSpeed);
-  ttsSpeedRef.current = room.ttsSpeed;
-  /** Same, for the toast switch. */
+  /** The room, for `#c`; whoever hosts it, the owner is what sends. */
+  const roomOwner = useRef<RoomOwner | null>(null);
+  /** Read by the room handler, which is not rebuilt when the toast is toggled. */
   const toastRef = useRef(room.toast);
   toastRef.current = room.toast;
   /** Keystrokes typed before the shell is up, delivered as soon as it is. */
@@ -89,6 +81,8 @@ const App: React.FC = () => {
         setMemoryMiB(guest.memoryMiB);
         // The boot probe leaves blank prompts behind the boot screen.
         terminal.clear();
+        // An attached view (the extension's side panel) replays its screen.
+        guest.restore?.();
         if (typedEarly.current) {
           guest.write(typedEarly.current);
           typedEarly.current = '';
@@ -105,7 +99,9 @@ const App: React.FC = () => {
       cancelled = true;
       const guest = guestRef.current;
       guestRef.current = null;
-      if (guest) void guest.shutdown();
+      // A host that outlives the view detaches; a page's guest stops.
+      if (guest?.detach) guest.detach();
+      else if (guest) void guest.shutdown();
     };
   }, [terminal]);
 
@@ -125,31 +121,32 @@ const App: React.FC = () => {
     return () => window.removeEventListener('pagehide', flush);
   }, []);
 
-  // The Supabase Realtime room: joined while url, key and room are all set.
+  // The room: an owner that decides where it lives. In the extension the guest
+  // host keeps it joined — and speaks for it — after this view is gone, so
+  // `release` only drops this view's listener.
   useEffect(() => {
-    if (!isRoomActive(room)) {
-      setRoomState({ status: 'off' });
-      return;
-    }
-    const session = new RoomSession(room, {
-      onState: setRoomState,
-      onMessage: (message) => {
-        if (toastRef.current) setRoomMessage(message);
-        // The title is the sender or a bark headline: the body is what to hear.
-        if (ttsRef.current) speak(message.text, ttsSpeedRef.current);
-        // A `#` line from another member is typed into the guest and run.
-        const guest = guestRef.current;
-        if (guest) runRoomCommand(message, (data) => guest.write(data));
+    const owner = ownRoom(
+      {
+        onState: setRoomState,
+        onMessage: (message) => {
+          if (toastRef.current) setRoomMessage(message);
+        },
       },
-    });
-    session.start();
-    roomSession.current = session;
+      (data) => guestRef.current?.write(data),
+    );
+    roomOwner.current = owner;
     return () => {
-      roomSession.current = null;
-      session.stop();
+      roomOwner.current = null;
+      owner.release();
     };
-    // Only the connection fields rejoin; toggling `tts` or `toast` leaves the room joined.
-  }, [room.url, room.key, room.room]);
+  }, []);
+
+  // A settings change joins, switches or leaves the room. `sync` compares the
+  // connection fields itself, so toggling `tts` or `toast` never rejoins.
+  useEffect(() => {
+    if (!isRoomActive(room)) setRoomState({ status: 'off' });
+    roomOwner.current?.sync(room);
+  }, [room]);
 
   // A room message stays on screen for a few seconds, or until it is clicked.
   useEffect(() => {
@@ -218,10 +215,10 @@ const App: React.FC = () => {
         ttsSpeed: () => room.ttsSpeed,
         channel: {
           send: async (text) => {
-            const session = roomSession.current;
-            if (!session) return 'no room joined — #config supabase-room <name>';
+            const owner = roomOwner.current;
+            if (!owner || !isRoomActive(room)) return 'no room joined — #config supabase-room <name>';
             try {
-              await session.send(text);
+              await owner.send(text);
               return `sent · ${channelId(room.room)}`;
             } catch (error) {
               return `send failed: ${error instanceof Error ? error.message : String(error)}`;

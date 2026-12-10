@@ -108,16 +108,19 @@ try {
   page = await connect(target.webSocketDebuggerUrl);
 
   const pageErrors = [];
-  page.onMessage((message) => {
-    if (message.method === 'Runtime.exceptionThrown') {
-      pageErrors.push(
-        message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text,
-      );
-    }
-    if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
-      pageErrors.push(message.params.args.map((arg) => arg.description ?? arg.value).join(' '));
-    }
-  });
+  const watchErrors = (connection) => {
+    connection.onMessage((message) => {
+      if (message.method === 'Runtime.exceptionThrown') {
+        pageErrors.push(
+          message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text,
+        );
+      }
+      if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
+        pageErrors.push(message.params.args.map((arg) => arg.description ?? arg.value).join(' '));
+      }
+    });
+  };
+  watchErrors(page);
 
   const evaluate = async (expression) => {
     const result = await page.send('Runtime.evaluate', {
@@ -225,8 +228,212 @@ try {
   })`);
   check(
     `the panel fits ${WIDTH}px without horizontal overflow`,
-    !layout.overflow && layout.terminal > 0,
-    `width ${layout.width}, terminal ${Math.round(layout.terminal)}, status ${Math.round(layout.statusHeight)}`,
+    !layout.overflow && layout.terminal > 0 && layout.statusHeight < 30,
+    `width ${layout.width}, terminal ${Math.round(layout.terminal)}, status ${Math.round(layout.statusHeight)} (one row)`,
+  );
+
+  await mkdir('tmp', { recursive: true });
+  const bootShot = await page.send('Page.captureScreenshot', { format: 'png' });
+  await writeFile(join('tmp', 'extension-panel-boot.png'), Buffer.from(bootShot.data, 'base64'));
+
+  // The keyboard shortcut path: the command is registered, and the service
+  // worker can ask the open panel to focus its terminal input.
+  const swTarget = (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find(
+    (entry) => entry.type === 'service_worker' && entry.url.endsWith('/sw.js'),
+  );
+  check('the service worker is running', Boolean(swTarget?.webSocketDebuggerUrl));
+  if (swTarget?.webSocketDebuggerUrl) {
+    const sw = await connect(swTarget.webSocketDebuggerUrl);
+    await sw.send('Runtime.enable');
+    const commands = await sw.send('Runtime.evaluate', {
+      expression: 'chrome.commands.getAll()',
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const focusCommand = commands.result.value?.find((entry) => entry.name === 'focus-guest');
+    check(
+      'the focus shortcut is registered',
+      Boolean(focusCommand?.shortcut),
+      `${focusCommand?.shortcut ?? 'unbound'} — ${focusCommand?.description ?? ''}`,
+    );
+
+    await evaluate(`document.activeElement?.blur(); 'blurred'`);
+    const focusedReply = await sw.send('Runtime.evaluate', {
+      expression: `chrome.runtime.sendMessage({ type: 'guest.focus' })`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    check(
+      'the service worker can ask the panel to focus',
+      focusedReply.result.value?.ok === true,
+      JSON.stringify(focusedReply.result.value),
+    );
+    const focused = await waitFor(
+      'terminal focused',
+      async () =>
+        (await evaluate("document.activeElement?.classList.contains('xterm-helper-textarea')")) === true,
+      3000,
+    ).catch(() => null);
+    check('the shortcut focuses the terminal input', Boolean(focused));
+
+    // When Chrome will not focus the panel and the page cannot be captured
+    // (chrome:// pages), the panel says how to focus it.
+    await sw.send('Runtime.evaluate', {
+      expression: `chrome.runtime.sendMessage({ type: 'guest.hint' })`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const hint = await waitFor(
+      'the focus hint',
+      async () => (await evaluate(`document.querySelector('.focus-hint')?.textContent ?? ''`)) || null,
+      3000,
+    ).catch(() => null);
+    check('a panel that cannot be focused says to click it', Boolean(hint), hint ?? '');
+    await evaluate(`document.querySelector('.focus-hint')?.remove(); 'cleaned'`);
+
+    // The page-capture fallback feeds the guest through the offscreen host.
+    await sw.send('Runtime.evaluate', {
+      expression: `chrome.runtime.sendMessage({ type: 'guest.input', data: 'echo bridge-$((5+5))' + String.fromCharCode(13) }).catch(() => 'sent')`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const bridged = await waitFor(
+      'the page bridge feeds the guest',
+      async () => (await screen()).includes('bridge-10'),
+      BOOT_BUDGET_MS,
+    ).catch(() => null);
+    check('page keystrokes reach the guest', Boolean(bridged));
+    sw.close();
+  }
+
+  // The room belongs to the guest host, not to the panel: the host dials it, so
+  // closing the panel leaves the room joined (and its speech running).
+  const sockets = (connection) => {
+    const urls = [];
+    connection.onMessage((message) => {
+      if (message.method === 'Network.webSocketCreated') urls.push(message.params.url);
+    });
+    return urls;
+  };
+  await page.send('Network.enable');
+  const panelSockets = sockets(page);
+
+  const hostTarget = (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find((entry) =>
+    entry.url.endsWith('/offscreen.html'),
+  );
+  check('the offscreen host is a target of its own', Boolean(hostTarget?.webSocketDebuggerUrl));
+  const host = hostTarget?.webSocketDebuggerUrl ? await connect(hostTarget.webSocketDebuggerUrl) : null;
+  const hostSockets = host ? sockets(host) : [];
+  if (host) await host.send('Network.enable');
+
+  // The host is what speaks for a room: the API has to exist in that document.
+  const speech = host
+    ? await host.send('Runtime.evaluate', {
+        expression: `(() => {
+          if (!window.speechSynthesis) return 'none';
+          const utterance = new SpeechSynthesisUtterance('almosterm');
+          utterance.rate = 2;
+          window.speechSynthesis.speak(utterance);
+          return 'ok';
+        })()`,
+        returnByValue: true,
+      })
+    : null;
+  check('the offscreen host can speak', speech?.result?.value === 'ok', speech?.result?.value);
+
+  // A host that does not resolve: the socket is what is being watched, not the room.
+  const roomLabel = (text) => text?.match(/room:\s*alerts \([a-z]+\)/)?.[0] ?? '';
+  const roomText = async () => evaluate(`document.querySelector('.status-bar')?.textContent ?? ''`);
+  await type('#config supabase-url https://room.invalid\n');
+  await type('#config supabase-key e2e-anon-key\n');
+  await type('#config supabase-room alerts\n');
+  const reported = await waitFor(
+    'the room state',
+    async () => {
+      const text = await roomText();
+      return /room:\s*alerts \((connecting|error)\)/.test(text) ? text : null;
+    },
+    BOOT_BUDGET_MS,
+  ).catch(() => null);
+  check('the panel shows the room state the host reports', Boolean(reported), roomLabel(reported));
+
+  const dialed = () => hostSockets.some((url) => url.includes('room.invalid'));
+  await waitFor('the host to dial the room', async () => dialed(), 5000).catch(() => null);
+  check('the offscreen host owns the room socket', dialed(), hostSockets[0] ?? 'none');
+  check('the panel opens no socket of its own', panelSockets.length === 0, panelSockets.join(', '));
+  host?.close();
+
+  // Closing the panel must only detach the view: the offscreen host keeps the
+  // pty running, and a new panel reattaches to the same session.
+  await type('echo before-$((1+1))\n');
+  await waitFor('a marker before the close', async () => (await screen()).includes('before-2'), BOOT_BUDGET_MS);
+  await type('(sleep 3; echo woke-$((3+3))) &\n');
+  await sleep(300);
+  await fetch(`http://127.0.0.1:${PORT}/json/close/${target.id}`);
+  page.close();
+  await sleep(300);
+
+  const reopened = await (
+    await fetch(`http://127.0.0.1:${PORT}/json/new?${encodeURIComponent(panelUrl)}`, { method: 'PUT' })
+  ).json();
+  page = await connect(reopened.webSocketDebuggerUrl);
+  watchErrors(page);
+  await page.send('Runtime.enable');
+  await page.send('Page.enable');
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width: WIDTH,
+    height: HEIGHT,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+
+  await waitFor('reopened panel ready', async () => (await state()) === 'ready', BOOT_BUDGET_MS);
+  const restored = await waitFor(
+    'the rebuilt screen',
+    async () => (await screen()).includes('before-2'),
+    BOOT_BUDGET_MS,
+  ).catch(() => null);
+  check('reattaching restores the session screen', Boolean(restored));
+
+  const woke = await waitFor(
+    'the background job output',
+    async () => (await screen()).includes('woke-6'),
+    BOOT_BUDGET_MS,
+  ).catch(() => null);
+  check('a background job kept running while the panel was closed', Boolean(woke));
+
+  await type('echo after-$((2+2))\n');
+  const after = await waitFor('input on the reattached guest', async () => (await screen()).includes('after-4'), BOOT_BUDGET_MS).catch(() => null);
+  check('the reattached panel types into the same shell', Boolean(after));
+
+  // The room was joined by the host, so the reopened panel is told where it stands.
+  const roomBack = await waitFor(
+    'the room after reattaching',
+    async () => {
+      const text = await evaluate(`document.querySelector('.status-bar')?.textContent ?? ''`);
+      return /room:\s*alerts \((connecting|error|connected)\)/.test(text) ? text : null;
+    },
+    BOOT_BUDGET_MS,
+  ).catch(() => null);
+  check('the room outlived the closed panel', Boolean(roomBack), roomLabel(roomBack));
+
+  // #reload must stop the alive session and boot a fresh machine.
+  const beforeReload = await evaluate('performance.timeOrigin');
+  await type('#reload\n');
+  await waitFor(
+    'the page reloads after #reload',
+    async () => {
+      const now = await evaluate('performance.timeOrigin').catch(() => undefined);
+      return now !== undefined && now !== beforeReload ? now : null;
+    },
+    20_000,
+  );
+  await waitFor('ready after the reload', async () => (await state()) === 'ready', 20_000);
+  const freshScreen = await screen();
+  check(
+    '#reload starts a fresh guest',
+    !freshScreen.includes('after-4'),
+    JSON.stringify(freshScreen.slice(0, 80)),
   );
 
   await mkdir('tmp', { recursive: true });

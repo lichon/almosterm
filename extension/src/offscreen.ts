@@ -1,0 +1,326 @@
+/**
+ * The guest's home. This offscreen document outlives the side panel: closing
+ * the panel drops a port, the pty and its output keep going here. A view
+ * attaches over `almosterm.guest`, gets the screen serialized from a headless
+ * xterm mirror, then receives live output.
+ *
+ * The kernel itself runs in `kernel-worker.ts` (the module worker it needs);
+ * this document only mirrors output and moves messages.
+ */
+import { Terminal } from 'xterm';
+import { SerializeAddon } from 'xterm-addon-serialize';
+import type { InstanceStats } from 'unkernel/web';
+import { runRoomCommand } from '../../src/room/commands';
+import {
+  RoomSession,
+  connectionKey,
+  type RoomMessage,
+  type RoomState,
+} from '../../src/room/session';
+import { isRoomActive, type RoomSettings } from '../../src/room/settings';
+import { speak } from '../../src/speech';
+import type { BootSettings } from '../../src/vm/settings';
+
+const PORT_NAME = 'almosterm.guest';
+/** Rows kept for a reattaching view; the panel's own terminal keeps more. */
+const SCROLLBACK = 1000;
+
+interface Size {
+  cols: number;
+  rows: number;
+}
+
+type PanelMessage =
+  | { type: 'attach'; size: Size; boot: BootSettings }
+  | { type: 'input'; data: string }
+  | { type: 'resize'; cols: number; rows: number }
+  | { type: 'file'; name: string; bytes: string }
+  | { type: 'sync'; id: number }
+  | { type: 'shutdown'; id: number }
+  | { type: 'wipe'; id: number };
+
+interface OutputChunk {
+  type: 'output';
+  chunk: Uint8Array;
+}
+type KernelMessage =
+  | { type: 'ready'; memoryMiB: number }
+  | { type: 'error'; message: string }
+  | OutputChunk
+  | { type: 'exit'; reason: string }
+  | { type: 'stats'; stats: InstanceStats }
+  | { type: 'done'; id: number };
+
+const ports = new Set<chrome.runtime.Port>();
+/** Ports that sent `attach` (a view that knows its size and boot settings). */
+const attached = new Set<chrome.runtime.Port>();
+
+let kernel: Worker | null = null;
+let mirror: Terminal | null = null;
+let serializer: SerializeAddon | null = null;
+let decoder = new TextDecoder();
+let size: Size = { cols: 80, rows: 24 };
+let memoryMiB = 0;
+let ready = false;
+/** A view has already shown this session; a later attach gets its screen. */
+let delivered = false;
+let exited: string | null = null;
+let stats: InstanceStats | null = null;
+let closing = false;
+
+/** The room, joined here because the guest it feeds lives here. */
+let room: RoomSession | null = null;
+let joined = '';
+/** Settings as the view last sent them (speech reads this at message time). */
+let roomSettings: RoomSettings | null = null;
+let roomState: RoomState = { status: 'off' };
+
+// Keystrokes captured in the page (the shortcut's fallback), and the room's
+// settings, come in here.
+chrome.runtime.onMessage.addListener((message: unknown, _sender, respond) => {
+  const typed = message as {
+    type?: string;
+    data?: string;
+    text?: string;
+    settings?: RoomSettings;
+  } | null;
+
+  if (typed?.type === 'guest.input' && typeof typed.data === 'string' && kernel && !closing) {
+    kernel.postMessage({ type: 'input', data: typed.data });
+    return;
+  }
+
+  if (typed?.type === 'room.sync' && typed.settings) {
+    syncRoom(typed.settings);
+    return;
+  }
+
+  if (typed?.type === 'room.send' && typeof typed.text === 'string') {
+    const session = room;
+    if (!session) {
+      respond({ error: 'the room is not connected' });
+      return;
+    }
+    session.send(typed.text).then(
+      () => respond({ ok: true }),
+      (error: unknown) => respond({ error: describe(error) }),
+    );
+    return true;
+  }
+});
+
+chrome.runtime.onConnect.addListener((port: chrome.runtime.Port) => {
+  if (port.name !== PORT_NAME) return;
+  ports.add(port);
+  port.postMessage({ type: 'attached' });
+  port.onMessage.addListener((message: unknown) => onPanel(port, message as PanelMessage));
+  port.onDisconnect.addListener(() => {
+    ports.delete(port);
+    attached.delete(port);
+  });
+});
+
+function onPanel(port: chrome.runtime.Port, message: PanelMessage): void {
+  if (message.type === 'attach') {
+    size = message.size;
+    attached.add(port);
+    if (mirror) resizeMirror();
+    if (!kernel) start(message.boot);
+    else if (exited !== null) {
+      sendReady(port);
+      send(port, { type: 'exit', reason: exited });
+    } else if (ready) sendReady(port);
+    return;
+  }
+
+  if (!kernel || closing) return;
+
+  switch (message.type) {
+    case 'input':
+      kernel.postMessage({ type: 'input', data: message.data });
+      break;
+    case 'resize':
+      size = { cols: message.cols, rows: message.rows };
+      resizeMirror();
+      kernel.postMessage({ type: 'resize', cols: message.cols, rows: message.rows });
+      break;
+    case 'file':
+      kernel.postMessage({ type: 'file', name: message.name, bytes: fromBase64(message.bytes) });
+      break;
+    case 'sync':
+      kernel.postMessage({ type: 'sync', id: message.id });
+      break;
+    case 'shutdown':
+    case 'wipe':
+      closing = true;
+      kernel.postMessage({ type: message.type, id: message.id });
+      break;
+  }
+}
+
+function start(boot: BootSettings): void {
+  mirror = new Terminal({
+    cols: size.cols,
+    rows: size.rows,
+    scrollback: SCROLLBACK,
+    allowProposedApi: true,
+  });
+  serializer = new SerializeAddon();
+  mirror.loadAddon(serializer);
+  decoder = new TextDecoder();
+
+  kernel = new Worker(new URL('./kernel-worker.ts', import.meta.url), { type: 'module' });
+  kernel.onmessage = ({ data }: MessageEvent<KernelMessage>) => onKernel(data);
+  kernel.onerror = (event) => fail(event.message || 'the kernel worker failed to start');
+  kernel.postMessage({
+    type: 'boot',
+    size,
+    boot,
+    distroUrl: new URL('distros/alpine.erofs', document.baseURI).href,
+  });
+}
+
+function onKernel(message: KernelMessage): void {
+  switch (message.type) {
+    case 'ready':
+      memoryMiB = message.memoryMiB;
+      ready = true;
+      for (const port of attached) sendReady(port);
+      break;
+    case 'output': {
+      const text = decoder.decode(message.chunk, { stream: true });
+      mirror?.write(text);
+      broadcast({ type: 'output', text });
+      break;
+    }
+    case 'exit':
+      exited = message.reason;
+      broadcast({ type: 'exit', reason: message.reason });
+      break;
+    case 'stats':
+      stats = message.stats;
+      broadcast({ type: 'stats', stats: message.stats });
+      break;
+    case 'error':
+      fail(message.message);
+      break;
+    case 'done':
+      broadcast({ type: 'done', id: message.id });
+      if (closing) reset();
+      break;
+  }
+}
+
+/** The screen a new view should show: nothing for its first sight of the session,
+ * the mirrored buffer (plus scrollback) for a view that reattaches. */
+function sendReady(port: chrome.runtime.Port): void {
+  const restore = delivered ? (serializer?.serialize({ scrollback: SCROLLBACK }) ?? '') : '';
+  delivered = true;
+  send(port, { type: 'ready', memoryMiB, restore, stats });
+}
+
+/** Join, switch or leave the room to match what the view sent. */
+function syncRoom(settings: RoomSettings): void {
+  roomSettings = settings;
+  if (!isRoomActive(settings)) {
+    stopRoom();
+    setRoomState({ status: 'off' });
+    return;
+  }
+
+  const key = connectionKey(settings);
+  if (room && key === joined) {
+    // The same channel: a view that just opened only needs what it missed.
+    tellViews({ type: 'room.state', state: roomState });
+    return;
+  }
+
+  stopRoom();
+  joined = key;
+  room = new RoomSession(settings, { onState: setRoomState, onMessage: onRoomMessage });
+  room.start();
+}
+
+function onRoomMessage(message: RoomMessage): void {
+  const settings = roomSettings;
+  // The title is the sender or a bark headline: the body is what to hear.
+  if (settings?.tts) speak(message.text, settings.ttsSpeed);
+  // A `#` line runs here, so a phone can drive the guest with no view open.
+  if (kernel && !closing) {
+    runRoomCommand(message, (data) => kernel?.postMessage({ type: 'input', data }));
+  }
+  tellViews({ type: 'room.message', message });
+}
+
+function setRoomState(state: RoomState): void {
+  roomState = state;
+  tellViews({ type: 'room.state', state });
+}
+
+function stopRoom(): void {
+  room?.stop();
+  room = null;
+  joined = '';
+}
+
+/** Room news for whichever panel is open; no panel is not an error. */
+function tellViews(message: unknown): void {
+  chrome.runtime.sendMessage(message).then(
+    () => {},
+    () => {},
+  );
+}
+
+function fail(message: string): void {
+  broadcast({ type: 'error', message });
+  reset();
+}
+
+/** Drop the session so the next attach boots a new one (a failed boot, or a
+ * shutdown/wipe whose `done` the panel already has). */
+function reset(): void {
+  kernel?.terminate();
+  kernel = null;
+  mirror?.dispose();
+  mirror = null;
+  serializer = null;
+  decoder = new TextDecoder();
+  ready = false;
+  delivered = false;
+  exited = null;
+  stats = null;
+  memoryMiB = 0;
+  closing = false;
+  attached.clear();
+}
+
+function resizeMirror(): void {
+  try {
+    mirror?.resize(size.cols, size.rows);
+  } catch {
+    // a torn-down terminal
+  }
+}
+
+function send(port: chrome.runtime.Port, message: unknown): void {
+  try {
+    port.postMessage(message);
+  } catch {
+    ports.delete(port);
+    attached.delete(port);
+  }
+}
+
+function broadcast(message: unknown): void {
+  for (const port of ports) send(port, message);
+}
+
+function fromBase64(text: string): Uint8Array {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let at = 0; at < binary.length; at++) bytes[at] = binary.charCodeAt(at);
+  return bytes;
+}
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

@@ -65,7 +65,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           </div>
         )}
         <div className="status-bar__item">
-          <span className="status-bar__label">disk writes:</span>
+          <span className="status-bar__label">written:</span>
           <span className="status-bar__value">{formatBytes(stats.block.bytesWritten)}</span>
         </div>
       </>

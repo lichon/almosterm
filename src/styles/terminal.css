@@ -290,3 +290,24 @@ body,
     max-width: none;
   }
 }
+
+/* The panel could not take keyboard focus: a click or F6 will (extension only). */
+.focus-hint {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  z-index: 20;
+  max-width: calc(100% - 24px);
+  padding: 7px 12px;
+  border: 1px solid #2a4a55;
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: rgba(13, 13, 26, 0.96);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--accent);
+  font-size: 12px;
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: room-toast-in 160ms ease-out;
+}

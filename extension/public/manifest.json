@@ -24,8 +24,20 @@
     "service_worker": "sw.js"
   },
   "permissions": [
-    "sidePanel"
+    "sidePanel",
+    "offscreen",
+    "activeTab",
+    "scripting"
   ],
+  "commands": {
+    "focus-guest": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      },
+      "description": "Open almosterm and focus the terminal"
+    }
+  },
   "cross_origin_embedder_policy": {
     "value": "require-corp"
   },

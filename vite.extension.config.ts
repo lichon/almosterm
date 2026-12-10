@@ -26,7 +26,10 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'es2022',
     rollupOptions: {
-      input: { sidepanel: resolve(root, 'extension/sidepanel.html') },
+      input: {
+        sidepanel: resolve(root, 'extension/sidepanel.html'),
+        offscreen: resolve(root, 'extension/offscreen.html'),
+      },
     },
   },
 });

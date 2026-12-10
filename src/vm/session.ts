@@ -10,6 +10,15 @@ import {
   type Pty,
 } from 'unkernel/web';
 import kernelUrl from 'unkernel/unkernel.wasm?url';
+import { runRoomCommand } from '../room/commands';
+import {
+  RoomSession,
+  connectionKey,
+  type RoomHandlers,
+  type RoomOwner,
+} from '../room/session';
+import { isRoomActive, type RoomSettings } from '../room/settings';
+import { speak } from '../speech';
 import { DATA_DISK, DISTRO_URL, HOST_DIR } from './config';
 import type { BootSettings } from './settings';
 
@@ -19,8 +28,8 @@ export interface GuestSize {
 }
 
 export interface GuestEvents {
-  /** Everything the shell prints. */
-  output: (chunk: Uint8Array) => void;
+  /** Everything the shell prints (bytes from a pty, text from a host port). */
+  output: (data: string | Uint8Array) => void;
   /** The guest stopped on its own: poweroff, halt, panic or trap. */
   exit: (reason: string) => void;
   /** Kernel console output, kept for diagnostics only. */
@@ -37,6 +46,14 @@ export interface Guest {
   stats(): InstanceStats | null;
   /** Ask the guest to flush its file systems to the persistent disk. */
   sync(): Promise<void>;
+  /**
+   * Keep the guest running when this view goes away (an extension's side
+   * panel): the next view attaches to the same session. Without it, App
+   * shuts the guest down.
+   */
+  detach?(): void;
+  /** Write a restored screen after the terminal was cleared (an attached view). */
+  restore?(): void;
   shutdown(): Promise<void>;
   /** Stop the guest, wipe its persistent disk and reload the page. */
   wipe(): Promise<void>;
@@ -197,5 +214,51 @@ export async function bootGuest(
       await resetDataDisk({ name: DATA_DISK });
       reload();
     },
+  };
+}
+
+/**
+ * The room this page owns: `App`'s transport module is swapped for the
+ * extension's, whose rooms outlive the view. A page has no host behind it, so
+ * `release()` ends the subscription and the next view joins afresh.
+ */
+export function ownRoom(handlers: RoomHandlers, write: (data: string) => void): RoomOwner {
+  let session: RoomSession | null = null;
+  let joined = '';
+  let speech: RoomSettings | null = null;
+
+  const stop = () => {
+    session?.stop();
+    session = null;
+    joined = '';
+  };
+
+  return {
+    sync: (settings) => {
+      speech = settings;
+      if (!isRoomActive(settings)) {
+        stop();
+        return;
+      }
+      const key = connectionKey(settings);
+      if (session && key === joined) return;
+      stop();
+      joined = key;
+      session = new RoomSession(settings, {
+        onState: handlers.onState,
+        onMessage: (message) => {
+          if (speech?.tts) speak(message.text, speech.ttsSpeed);
+          // A `#` line from another member is typed into the guest and run.
+          runRoomCommand(message, write);
+          handlers.onMessage(message);
+        },
+      });
+      session.start();
+    },
+    send: async (text) => {
+      if (!session) throw new Error('the room is not connected');
+      await session.send(text);
+    },
+    release: stop,
   };
 }

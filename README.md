@@ -21,11 +21,13 @@ on a pty that [xterm.js](https://xtermjs.org/) is wired straight into.
   survives reloads; `#reset` wipes it and boots a fresh system
 - **Drag & drop** — drop a file on the terminal and it lands in the guest's
   `/mnt/host/`
-- **Sized at boot** — 4 CPUs and 1 GiB by default, `#config cpus 2` / `#config mem 2g`
+- **Sized at boot** — 4 CPUs and 128 MiB by default, `#config cpus 2` / `#config mem 2g`
   (or `?cpus=8&mem=2g` on the URL) to change, applied on the next reboot
   (shown in the status bar)
 - **Chrome side panel** — `npm run build:extension` packages the same terminal as
-  an MV3 extension that boots the guest offline from its bundled image
+  an MV3 extension that boots the guest offline from its bundled image, keeps it
+  running when the panel is closed, and opens it with `Ctrl+Shift+Y`
+  (`Command+Shift+Y` on macOS), focusing the terminal
 - **xterm.js ergonomics** — fit on resize (SIGWINCH), copy on select, clickable links
 - **Local commands** — a `#` at the prompt is handled by the page, not the guest:
   `#reload` reloads, `#reset` wipes the disk, `#tts [text]` reads text (or the
@@ -73,6 +75,13 @@ is only the sender or a bark headline.
 The settings live in `localStorage` and survive a reload; the URL and room can
 also be seeded at build time with `VITE_SUPABASE_*`. The status bar shows the
 room's state once one is named. Toggling `tts` or `toast` never reconnects.
+
+The room is joined by whichever context owns the guest. On the web that is the
+page, so a reload rejoins it; in the Chrome extension it is the offscreen
+document that keeps the guest running, so a **closed panel leaves the room
+joined**: messages still arrive there, are still spoken, and a `#` line still
+runs in the guest. Reopening the panel shows where the room stands and resumes
+its toasts — and it is the host, not the panel, that opens the socket.
 
 `#c` broadcasts the other way, as the same `ChannelMessage` frame the bark
 clients send (`type: message`, this page's sender name, a fresh id and
@@ -152,19 +161,41 @@ icons all ship inside it, so the guest boots offline. Load it from
 `chrome://extensions` → *Developer mode* → *Load unpacked* → `dist-extension/`,
 then click the toolbar icon to open the terminal in the side panel.
 
+While the browser is focused, **`Ctrl+Shift+Y`** (`Command+Shift+Y` on macOS)
+opens the panel and puts the cursor back in the terminal; when the panel is
+already showing, the shortcut only focuses it. Rebind it at
+`chrome://extensions/shortcuts`.
+
 The panel is the same `src/App.tsx`; only the transport differs:
 
 - `extension/src/extension-guest.ts` is aliased over `src/vm/session.ts` and
-  talks to `extension/src/kernel-worker.ts`.
-- The kernel runs **inline in a dedicated worker of the extension's own**. MV3
+  talks to the extension's **offscreen document** (`extension/src/offscreen.ts`),
+  which owns the guest. Chrome destroys a side-panel document when it closes,
+  so the kernel cannot live in the panel: closing the panel only drops the port,
+  the pty keeps running, and reopening attaches to the same session — the shell,
+  its processes, and the screen (serialized from a headless xterm mirror with
+  `xterm-addon-serialize`) all come back. `#reload` / `#reset` restart the
+  machine; nothing stops it otherwise.
+- The kernel runs **inline in a dedicated worker of the offscreen document**. MV3
   refuses `blob:` in the page CSP, which unkernel's `worker: true` mode needs,
   and `chrome-extension://` answers a Range request with `200`, so the bundled
   image cannot be read lazily: the whole image is loaded into a read-only block
-  device instead. The manifest's COOP/COEP keep the worker cross-origin
-  isolated, so `#config cpus` works as on the web (4 by default).
+  device instead. The manifest's COOP/COEP keep the offscreen document and its
+  worker cross-origin isolated, so `#config cpus` works as on the web (4 by
+  default).
+- Reopening a live panel paints the terminal directly: the boot card (and its
+  spinner) is delayed 400 ms, so a fast reattach never flashes it, and the page
+  paints its dark background before the stylesheet loads. Chrome's own
+  side-panel slide-in is browser UI; an extension cannot turn that off.
+- The **room** is the guest host's as well: the offscreen document holds the
+  subscription, so `tts` keeps speaking and `#` lines from the room keep running
+  with the panel closed. The panel only sends settings and shows what the host
+  reports (`room.state` / `room.message` over `chrome.runtime` messaging).
 - Everything else — local commands, rooms, drag & drop, the persisted data
   disk in IndexedDB, `#config wisp` networking — behaves as on the web. The
   side panel's narrow layout wraps the status bar instead of overflowing.
+  Opening the panel in a second window attaches a second view to the same
+  guest.
 
 ## Configuration
 
@@ -191,7 +222,7 @@ The URL parameter and build-time values it falls back to:
 | URL parameter | Default | Does |
 | --- | --- | --- |
 | `?cpus=8` | 4 | Guest CPUs (1–16); each is a thread of its own on shared memory |
-| `?mem=2g` | 1 GiB | Guest memory; `512m`, `2048` (MiB) or `2g` |
+| `?mem=2g` | 128 MiB | Guest memory; `512m`, `2048` (MiB) or `2g` |
 
 Build-time, through Vite env vars (see `.env.example`):
 
@@ -200,7 +231,7 @@ Build-time, through Vite env vars (see `.env.example`):
 | `VITE_WISP_URL` | `wss://wisp.ttysvc.cc` | Wisp endpoint(s) for the guest's network; comma-separated, raced; `http(s)://` is taken as `ws(s)://` |
 | `VITE_DISTRO_URL` | `distros/alpine.erofs` next to the app | Guest image (erofs with an aarch64 userland) |
 | `VITE_CPUS` | `4` | Default guest CPUs, overridden by `?cpus=` and `#config cpus` |
-| `VITE_MEMORY_MIB` | `1024` | Default guest memory, overridden by `?mem=` and `#config mem` |
+| `VITE_MEMORY_MIB` | `128` | Default guest memory, overridden by `?mem=` and `#config mem` |
 | `VITE_SUPABASE_URL` | none | Realtime project URL, until `#config supabase-url` sets one |
 | `VITE_SUPABASE_KEY` | none | Realtime anon/publishable key, until `#config supabase-key` sets one |
 | `VITE_SUPABASE_ROOM` | none | Realtime room to join, until `#config supabase-room` sets one |
@@ -272,9 +303,15 @@ E2E_QUERY='?cpus=2&mem=2g' node scripts/e2e/browser-boot.mjs   # URL overrides
   buttons left
 - `scripts/e2e/extension.mjs` — the built extension loads in Chrome, the
   side-panel page boots offline, runs a guest command and a local `#` command,
-  and fits a 380 px panel without overflowing. Chrome 137+ refuses
-  `--load-extension`, so the test loads it with `Extensions.loadUnpacked` over
-  CDP (which needs `--enable-unsafe-extension-debugging`)
+  fits a 380 px panel without overflowing, then **closes the panel and reopens
+  it**: the screen is restored, a background job started before the close keeps
+  running, input still reaches the same shell, and `#reload` boots a fresh
+  machine. It also checks the shortcut command is registered, that the service
+  worker's focus request lands on the terminal textarea, that the click hint
+  appears, and that the guest-input path the page capture uses reaches the pty. Chrome 137+
+  refuses `--load-extension`, so the test loads it with
+  `Extensions.loadUnpacked` over CDP (which needs
+  `--enable-unsafe-extension-debugging`)
 
 The browser tests drive Chrome over CDP from Node (no Playwright); each case has
 a 10 s budget. Set `CHROME_PATH` if Chrome is not in a standard location.
@@ -288,8 +325,11 @@ does not forward a guest's half-close. A browser without shared memory
 the guest actually got.
 
 In the Chrome extension the kernel runs inline in a dedicated worker of the
-extension's own (MV3 cannot start unkernel's kernel worker), so a busy command
-keeps that worker busy while the panel stays responsive.
+offscreen document (MV3 cannot start unkernel's kernel worker), so a busy
+command keeps that worker busy while the panel stays responsive. The guest — and
+its memory — stays alive after the panel is closed (that is the point); only
+`#reload`, `#reset`, or unloading the extension stops it. A restored screen
+carries the last 1000 rows of scrollback; the panel keeps 5000 while it is open.
 
 Because the kernel runs in a worker, the network is a spec, and a Wisp spec has
 no resolver hook: the guest's DNS answers are placeholders in `198.18.0.0/15`

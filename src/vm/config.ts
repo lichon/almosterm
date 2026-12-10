@@ -35,9 +35,9 @@ export const CPUS: number = Math.min(
   Math.max(1, Math.trunc(Number(params.get('cpus') ?? import.meta.env.VITE_CPUS ?? 4)) || 1),
 );
 
-/** Guest memory: ?mem=2g (or 512m, or plain MiB), else VITE_MEMORY_MIB, else 1 GiB. */
+/** Guest memory: ?mem=2g (or 512m, or plain MiB), else VITE_MEMORY_MIB, else 128 MiB. */
 export const MEMORY_MIB: number =
-  toMiB(params.get('mem') ?? import.meta.env.VITE_MEMORY_MIB) ?? 1024;
+  toMiB(params.get('mem') ?? import.meta.env.VITE_MEMORY_MIB) ?? 128;
 
 /** Name of the persisted data disk (IndexedDB). */
 export const DATA_DISK = 'almosterm';
