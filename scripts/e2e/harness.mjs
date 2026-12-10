@@ -25,7 +25,7 @@ export function report() {
   process.exitCode = failed.length ? 1 : 0;
 }
 
-function chromePath() {
+export function chromePath() {
   const candidates = [
     process.env.CHROME_PATH,
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -37,7 +37,7 @@ function chromePath() {
   return candidates.find((path) => path && existsSync(path));
 }
 
-async function waitFor(what, probe, budgetMs) {
+export async function waitFor(what, probe, budgetMs) {
   const deadline = Date.now() + budgetMs;
   while (Date.now() < deadline) {
     const value = await probe().catch(() => undefined);

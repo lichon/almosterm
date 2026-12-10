@@ -18,16 +18,18 @@ on a pty that [xterm.js](https://xtermjs.org/) is wired straight into.
 - **Real networking** — the guest's TCP goes through a [Wisp](https://github.com/MercuryWorkshop/wisp-protocol)
   proxy, so `curl`, `apk`, `git` and `ssh user@host` work as they do on a machine
 - **Persistent disk** — the guest's root file system is kept in IndexedDB and
-  survives reloads; **Reset disk** starts over
+  survives reloads; `#reset` wipes it and boots a fresh system
 - **Drag & drop** — drop a file on the terminal and it lands in the guest's
   `/mnt/host/`
 - **Sized at boot** — 4 CPUs and 1 GiB by default, `#config cpus 2` / `#config mem 2g`
   (or `?cpus=8&mem=2g` on the URL) to change, applied on the next reboot
   (shown in the status bar)
+- **Chrome side panel** — `npm run build:extension` packages the same terminal as
+  an MV3 extension that boots the guest offline from its bundled image
 - **xterm.js ergonomics** — fit on resize (SIGWINCH), copy on select, clickable links
 - **Local commands** — a `#` at the prompt is handled by the page, not the guest:
-  `#reload` reloads, `#tts [text]` reads text (or the screen) aloud, `#config`
-  joins a Supabase Realtime room, `#help` lists them
+  `#reload` reloads, `#reset` wipes the disk, `#tts [text]` reads text (or the
+  screen) aloud, `#config` joins a Supabase Realtime room, `#help` lists them
 
 Only the userland is emulated: unmodified aarch64 Linux binaries run on a CPU
 model linked into the kernel.
@@ -41,6 +43,7 @@ Ctrl+C drops it, backspace over the `#` leaves it.
 | --- | --- |
 | `#help` | List the local commands |
 | `#reload` | Shut the guest down cleanly (disks flushed) and reload the page |
+| `#reset` | Wipe the guest disk (after a confirmation) and boot a fresh system |
 | `#tts [text]` | Speak `text` with the browser's speech synthesis, or the visible screen when no text is given |
 | `#config [name [value]]` | Show or set the machine (Wisp servers, CPUs, memory) and room settings; `#config` alone prints them all |
 | `#c <text>` | Send `text` into the joined Supabase room |
@@ -136,7 +139,32 @@ npm run build && npm start
 
 # Deploy to Cloudflare Workers (static assets)
 npm run cf-deploy
+
+# Chrome extension (MV3 side panel) into dist-extension/
+npm run build:extension
 ```
+
+## Chrome extension
+
+`npm run build:extension` writes `dist-extension/`, a self-contained MV3
+extension: the React app, the kernel (13 MB), the Alpine image (4 MB) and the
+icons all ship inside it, so the guest boots offline. Load it from
+`chrome://extensions` → *Developer mode* → *Load unpacked* → `dist-extension/`,
+then click the toolbar icon to open the terminal in the side panel.
+
+The panel is the same `src/App.tsx`; only the transport differs:
+
+- `extension/src/extension-guest.ts` is aliased over `src/vm/session.ts` and
+  talks to `extension/src/kernel-worker.ts`.
+- The kernel runs **inline in a dedicated worker of the extension's own**. MV3
+  refuses `blob:` in the page CSP, which unkernel's `worker: true` mode needs,
+  and `chrome-extension://` answers a Range request with `200`, so the bundled
+  image cannot be read lazily: the whole image is loaded into a read-only block
+  device instead. The manifest's COOP/COEP keep the worker cross-origin
+  isolated, so `#config cpus` works as on the web (4 by default).
+- Everything else — local commands, rooms, drag & drop, the persisted data
+  disk in IndexedDB, `#config wisp` networking — behaves as on the web. The
+  side panel's narrow layout wraps the status bar instead of overflowing.
 
 ## Configuration
 
@@ -224,7 +252,7 @@ xterm.js ──keys──▶ pty.write()                 src/components/Terminal
 End-to-end, no unit tests, one command:
 
 ```bash
-npm run e2e                                # Node SDK boot + browser boot + guest features
+npm run e2e                                # Node SDK + browser app + extension
 E2E_PREVIEW=1 npm run e2e                  # the built app through `wrangler dev`
 E2E_APP=https://ttysvc.cc/ node scripts/e2e/browser-boot.mjs   # a live deployment
 E2E_QUERY='?cpus=2&mem=2g' node scripts/e2e/browser-boot.mjs   # URL overrides
@@ -239,6 +267,14 @@ E2E_QUERY='?cpus=2&mem=2g' node scripts/e2e/browser-boot.mjs   # URL overrides
   the wire, not the whole 4 MB)
 - `scripts/e2e/local-config.mjs` — `#config` sets, lists, persists and resets the
   machine and room settings, the reload boots with them, and the status bar follows
+- `scripts/e2e/reset.mjs` — `#reset` asks for confirmation, wipes the persisted
+  disk, reboots, and a file written before it is gone; the status bar has no
+  buttons left
+- `scripts/e2e/extension.mjs` — the built extension loads in Chrome, the
+  side-panel page boots offline, runs a guest command and a local `#` command,
+  and fits a 380 px panel without overflowing. Chrome 137+ refuses
+  `--load-extension`, so the test loads it with `Extensions.loadUnpacked` over
+  CDP (which needs `--enable-unsafe-extension-debugging`)
 
 The browser tests drive Chrome over CDP from Node (no Playwright); each case has
 a 10 s budget. Set `CHROME_PATH` if Chrome is not in a standard location.
@@ -250,6 +286,10 @@ connections (reach guest servers with `vm.connect()`, or `ssh` out), and Wisp
 does not forward a guest's half-close. A browser without shared memory
 (cross-origin isolation, JSPI) boots on fewer CPUs: the status bar shows what
 the guest actually got.
+
+In the Chrome extension the kernel runs inline in a dedicated worker of the
+extension's own (MV3 cannot start unkernel's kernel worker), so a busy command
+keeps that worker busy while the panel stays responsive.
 
 Because the kernel runs in a worker, the network is a spec, and a Wisp spec has
 no resolver hook: the guest's DNS answers are placeholders in `198.18.0.0/15`

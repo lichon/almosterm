@@ -19,6 +19,6 @@
 			"./worker-configuration.d.ts"
 		]
   },
-  "include": ["src/**/*", "worker/**/*"],
+  "include": ["src/**/*", "worker/**/*", "extension/**/*"],
   "exclude": ["node_modules", "dist", "server"]
 }

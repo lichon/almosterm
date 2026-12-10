@@ -31,6 +31,8 @@ export interface LocalCommandContext {
   screen(): string;
   /** Flush the guest and reload the page. */
   reload(): void;
+  /** Stop the guest, wipe its disk and reload (asks first). */
+  reset(): void;
   /** Show a short message in the status bar. */
   notify(text: string): void;
   /** Settings `#config` reads and writes. */
@@ -90,6 +92,13 @@ const COMMANDS: Record<string, LocalCommand> = {
     run: (_args, context) => {
       context.notify('reloading');
       context.reload();
+    },
+  },
+  reset: {
+    usage: '#reset',
+    summary: 'Wipe the guest disk and boot a fresh system (asks first)',
+    run: (_args, context) => {
+      context.reset();
     },
   },
   tts: {

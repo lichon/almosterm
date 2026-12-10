@@ -11,7 +11,8 @@ export const WISP_SERVERS: string[] = (import.meta.env.VITE_WISP_URL ?? 'wss://w
 
 /** Alpine image, fetched next to the app by scripts/fetch-distro.mjs. */
 export const DISTRO_URL: string =
-  import.meta.env.VITE_DISTRO_URL ?? new URL('distros/alpine.erofs', document.baseURI).href;
+  import.meta.env.VITE_DISTRO_URL ??
+  new URL('distros/alpine.erofs', typeof document === 'undefined' ? location.href : document.baseURI).href;
 
 const params = new URLSearchParams(location.search);
 

@@ -3,6 +3,7 @@ import {
   checkSupport,
   createKernel,
   resetDataDisk,
+  type BlockDevice,
   type InstanceStats,
   type KernelHandle,
   type NetSpec,
@@ -43,6 +44,16 @@ export interface Guest {
 
 export class UnsupportedBrowserError extends Error {}
 
+/** Where the kernel runs, and where its distro image comes from. */
+export interface GuestHost {
+  /** A worker of unkernel's own (cross-origin isolated pages) or this thread. */
+  worker?: boolean;
+  /** `DISTRO_URL`, or a read-only disk the host already has (inline only). */
+  distro?: BlockDevice | string;
+  /** What `wipe()` reloads; a worker has no page to reload. */
+  reload?: () => void;
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 async function pump(
@@ -70,7 +81,13 @@ export async function bootGuest(
   events: GuestEvents,
   size: GuestSize,
   boot: BootSettings,
+  hostOptions: GuestHost = {},
 ): Promise<Guest> {
+  const {
+    worker = true,
+    distro = DISTRO_URL,
+    reload = () => location.reload(),
+  } = hostOptions;
   const support = await checkSupport();
   if (!support.ok) {
     throw new UnsupportedBrowserError(
@@ -84,18 +101,19 @@ export async function bootGuest(
     backend: { kind: 'wisp', servers: boot.servers },
   };
 
-  // The kernel runs in a worker: several CPUs need their own threads on shared
-  // memory, which a page's main thread cannot host. The worker builds the disks
-  // and the network from specs, so neither is a host object here.
+  // A page's main thread cannot host several CPUs (each needs its own thread
+  // on shared memory), so the default is unkernel's worker. An inline kernel
+  // can take a read-only disk the host already has, which is how the extension
+  // boots from its bundled image.
   const vm: KernelHandle = await createKernel({
     kernel: kernelUrl,
-    distro: DISTRO_URL,
+    distro,
     disks: [{ kind: 'data', template: 'bundled', name: DATA_DISK }],
     net,
     mounts: { [HOST_DIR]: host },
     cpus: boot.cpus,
     memoryMiB: boot.memoryMiB,
-    worker: true,
+    worker,
     log: (message) => console.debug('[unkernel]', message),
     onDiskError: (_index, error) => console.error('disk write failed:', error),
   });
@@ -177,7 +195,7 @@ export async function bootGuest(
       await vm.sync({ timeout: 2000 }).catch(() => {});
       await vm.stop().catch(() => {});
       await resetDataDisk({ name: DATA_DISK });
-      location.reload();
+      reload();
     },
   };
 }

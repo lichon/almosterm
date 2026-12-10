@@ -191,6 +191,7 @@ const App: React.FC = () => {
         echo: (text) => terminal.write(text),
         screen: () => terminal.readScreen(),
         reload: handleReboot,
+        reset: handleWipe,
         notify,
         config: {
           names: [...VM_FIELDS, ...ROOM_FIELDS],
@@ -280,8 +281,6 @@ const App: React.FC = () => {
         notice={notice}
         room={roomState}
         roomName={room.room}
-        onReboot={handleReboot}
-        onWipe={handleWipe}
       />
     </div>
   );

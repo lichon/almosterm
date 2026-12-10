@@ -10,6 +10,7 @@ node_modules/
 # Build output
 dist/
 build/
+dist-extension/
 
 # Environment
 .env
@@ -47,3 +48,4 @@ temp/
 
 # Guest image (scripts/fetch-distro.mjs)
 public/distros/
+.neon

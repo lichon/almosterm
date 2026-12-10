@@ -12,8 +12,6 @@ interface StatusBarProps {
   /** The Supabase Realtime room, when one is configured. */
   room: RoomState;
   roomName: string;
-  onReboot: () => void;
-  onWipe: () => void;
 }
 
 /** The room's dot reuses the guest dots: green joined, amber joining, red failed. */
@@ -47,8 +45,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   notice,
   room,
   roomName,
-  onReboot,
-  onWipe,
 }) => (
   <div className="status-bar">
     <div className="status-bar__item">
@@ -86,11 +82,5 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       </div>
     )}
     {notice && <span className="status-bar__value status-bar__value--notice">{notice}</span>}
-    <button className="status-bar__btn" onClick={onReboot}>
-      Reboot
-    </button>
-    <button className="status-bar__btn status-bar__btn--danger" onClick={onWipe}>
-      Reset disk
-    </button>
   </div>
 );
