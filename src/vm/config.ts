@@ -9,6 +9,16 @@ export const WISP_SERVERS: string[] = (import.meta.env.VITE_WISP_URL ?? 'wss://w
   .map((server) => wispUrl(server.trim()))
   .filter(Boolean);
 
+/**
+ * Resolvers the guest asks over the network instead of the stack's own (which
+ * answers every name with a placeholder in 198.18.0.0/15): Wisp carries the
+ * query as a UDP stream. Empty keeps the placeholders. IPv4 only.
+ */
+export const DNS_SERVERS: string[] = (import.meta.env.VITE_DNS_SERVERS ?? '1.1.1.1,8.8.8.8')
+  .split(',')
+  .map((server) => server.trim())
+  .filter((server) => /^\d{1,3}(\.\d{1,3}){3}$/.test(server));
+
 /** Alpine image, fetched next to the app by scripts/fetch-distro.mjs. */
 export const DISTRO_URL: string =
   import.meta.env.VITE_DISTRO_URL ??

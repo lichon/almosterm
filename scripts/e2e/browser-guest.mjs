@@ -47,6 +47,15 @@ try {
     await app.waitForScreen('net-ok', 20_000);
   });
 
+  await attempt('the guest resolves names to real addresses', async () => {
+    // Answers / placeholders, so only the lookup's output can spell the needle:
+    // the typed command contains `dns=$(…)`, never `dns=1/0`.
+    await app.type(
+      'nslookup api.github.com >/tmp/dns 2>&1; printf "dns=%s/%s\\n" "$(grep -c \'^Address: *[0-9][0-9.]*$\' /tmp/dns)" "$(grep -c \'198\\.18\\.\' /tmp/dns)"\n',
+    );
+    await app.waitForScreen('dns=1/0', 20_000);
+  });
+
   await attempt('local commands never reach the guest', async () => {
     await app.type('#bogus\n');
     await app.waitForScreen("unknown local command 'bogus'", BOOT_BUDGET_MS);

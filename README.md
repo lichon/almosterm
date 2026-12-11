@@ -353,6 +353,7 @@ Build-time, through Vite env vars (see `.env.example`):
 | --- | --- | --- |
 | `VITE_WISP_URL` | `wss://wisp.ttysvc.cc` | Wisp endpoint(s) for the guest's network; comma-separated, raced; `http(s)://` is taken as `ws(s)://` |
 | `VITE_DISTRO_URL` | `distros/alpine.erofs` next to the app | Guest image (erofs with an aarch64 userland) |
+| `VITE_DNS_SERVERS` | `1.1.1.1,8.8.8.8` | Resolvers the guest asks (comma-separated IPv4); empty keeps unkernel's placeholder answers |
 | `VITE_CPUS` | `4` | Default guest CPUs, overridden by `?cpus=` and `#config cpus` |
 | `VITE_MEMORY_MIB` | `128` | Default guest memory, overridden by `?mem=` and `#config mem` |
 | `VITE_SUPABASE_URL` | none | Realtime project URL, until `#config supabase-url` sets one |
@@ -470,11 +471,17 @@ its memory — stays alive after the panel is closed (that is the point); only
 carries the last 1000 rows of scrollback; the panel keeps 5000 while it is open.
 
 Because the kernel runs in a worker, the network is a spec, and a Wisp spec has
-no resolver hook: the guest's DNS answers are placeholders in `198.18.0.0/15`
-(`nslookup` shows `198.18.0.1`). Names still work — the Wisp server resolves
-them when the guest connects, in its own `connect()` — but a name maps to one
-address, so round-robin and CDN fan-out are lost, and a bad name fails at
-connect time rather than at lookup. Nothing in the browser talks to a resolver.
+no resolver hook: the stack answers the guest's DNS itself, with a placeholder
+in `198.18.0.0/15` for every name, and DHCP advertises it as the guest's
+resolver. So the guest is given public resolvers after boot instead
+(`VITE_DNS_SERVERS`, default `1.1.1.1,8.8.8.8`): the query leaves as a UDP
+stream through Wisp, as any client's would, and the guest sees the addresses a
+name really has — which is what a fetcher that refuses a non-public answer
+(such as an agent's `web_fetch`) needs. A relay that carries no UDP leaves the
+guest without DNS; `VITE_DNS_SERVERS=` empty keeps the placeholders, where
+names still work for TCP but only because the Wisp server resolves them at
+connect time (one address per name, so round-robin and CDN fan-out are lost,
+and a bad name fails at connect time rather than at lookup).
 
 ## License
 

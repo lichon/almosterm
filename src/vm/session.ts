@@ -20,7 +20,7 @@ import {
 import { isRoomActive, type RoomSettings } from '../room/settings';
 import { speak } from '../speech';
 import type { AgentClient } from './agent';
-import { DATA_DISK, DISTRO_URL, HOST_DIR } from './config';
+import { DATA_DISK, DISTRO_URL, DNS_SERVERS, HOST_DIR } from './config';
 import type { BootSettings } from './settings';
 
 export interface GuestSize {
@@ -183,6 +183,19 @@ export async function bootGuest(
     await pty.write('\n').catch(() => {});
     await sleep(120);
     if (chunks > before) break;
+  }
+
+  // The stack answers the guest's DNS itself with placeholder addresses and
+  // DHCP advertises it as the resolver, so a name never leaves the guest.
+  // Public resolvers are reached over Wisp's UDP (the guest is a normal client
+  // there), and the guest then sees the addresses a name really has (a
+  // fetcher that refuses a non-public answer works). DHCP has run by now and
+  // does not renew, so this is the session's last word on the file.
+  if (DNS_SERVERS.length) {
+    const conf = DNS_SERVERS.map((server) => `nameserver ${server}\\n`).join('');
+    await vm
+      .exec('sh', ['-c', `printf '${conf}' > /etc/resolv.conf`], { user: 'root' })
+      .catch((error) => events.console(`resolv.conf: ${(error as Error).message}`));
   }
 
   void pty.ended.then(
