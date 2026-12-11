@@ -15,6 +15,8 @@ declare namespace chrome {
       };
     }
     function connect(info: { name?: string }): Port;
+    /** This extension's id: its pages are `chrome-extension://<id>/…`. */
+    const id: string;
     /** A reply from another extension context; each handler answers its own shape. */
     function sendMessage(message: unknown): Promise<
       { ok?: boolean; error?: string; focused?: boolean; value?: unknown; [key: string]: unknown } | undefined

@@ -235,7 +235,7 @@ try {
   const names = tools.map((tool) => tool.name);
   check(
     'tools/list names the tools by intent, not by tab',
-    names.length === 8 && names.includes('open_url') && names.includes('list_tabs') && names.includes('close_tab'),
+    names.length === 9 && names.includes('open_url') && names.includes('list_tabs') && names.includes('close_tab'),
     names.join(', '),
   );
   check(
@@ -292,6 +292,21 @@ try {
     /closed tab \d+/.test(textOf(closed)) && !remaining.includes(url),
     rpcError(closed) || remaining.split('\n').slice(0, 3).join(' | '),
   );
+
+  const extensionPage = await call('open_extension_page', {});
+  const extensionTabId = Number(/tab (\d+)/.exec(textOf(extensionPage))?.[1]);
+  check(
+    "open_extension_page opens the extension's page in Chrome",
+    Number.isFinite(extensionTabId) && textOf(extensionPage).includes(`chrome://extensions/?id=${id}`),
+    rpcError(extensionPage) || textOf(extensionPage),
+  );
+  const listedAfter = textOf(await call('list_tabs'));
+  check(
+    'the extension page is a real tab the user can see',
+    listedAfter.includes(`chrome://extensions/?id=${id}`),
+    listedAfter.split('\n').slice(0, 3).join(' | '),
+  );
+  await call('close_tab', { tabId: extensionTabId });
 
   await waitFor('the guest is up', async () => (await evaluate("document.querySelector('[data-guest]')?.dataset.guest")) === 'ready', BOOT_BUDGET_MS);
 

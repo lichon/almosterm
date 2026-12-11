@@ -76,6 +76,24 @@ export const TOOLS: Tool[] = [
     },
   },
   {
+    name: 'open_extension_page',
+    title: 'Open the extension page',
+    description:
+      "Open this extension's own page in Chrome — chrome://extensions/?id=… — in a new tab: the " +
+      'details page with its settings, permissions, site access, keyboard shortcut and errors, and the ' +
+      'buttons that reload or remove it. Use it to configure, manage or inspect almosterm itself. ' +
+      'Chrome owns that page, so `snapshot` and `evaluate` cannot read it.',
+    inputSchema: {
+      type: 'object',
+      properties: { active: { type: 'boolean', description: 'Default true.' } },
+      additionalProperties: false,
+    },
+    async run(ctx, args) {
+      const tab = (await ctx.call('extension.page', { active: args.active !== false })) as TabRow;
+      return text(`tab ${tab.id} — ${tab.url || '(no url)'}`);
+    },
+  },
+  {
     name: 'close_tab',
     title: 'Close a tab',
     description:

@@ -4,7 +4,7 @@ description: Drive the Chrome browser almosterm is attached to — open URLs, re
 license: MIT
 metadata:
   server: almosterm
-  tools: list_tabs, open_url, close_tab, navigate, snapshot, click, type, evaluate
+  tools: list_tabs, open_url, open_extension_page, close_tab, navigate, snapshot, click, type, evaluate
 ---
 
 # almosterm: the browser in front of the user
@@ -42,6 +42,14 @@ alone. Never claim "I cannot open a URL": you can, with `open_url`.
 
 Close what you opened (`close_tab`) when you are done, unless the user wants the
 page. Leave the user's own tabs alone.
+
+## The extension itself
+
+`open_extension_page` opens almosterm's own page in Chrome
+(`chrome://extensions/?id=…`) in a new tab: permissions, site access, the
+keyboard shortcut, errors and options. Use it when asked to configure, manage,
+inspect, reload or remove the almosterm extension. Chrome owns that page, so it
+cannot be read with `snapshot` — open it for the user and say where it is.
 
 ## Refs and snapshots
 

@@ -42,6 +42,15 @@ async function run(method: string, args: Args): Promise<unknown> {
       await chrome.tabs.update(tabId, { url: text(args, 'url') });
       return summarize(await settle(tabId));
     }
+    case 'extension.page': {
+      // The extension's own page in Chrome: settings, permissions, site
+      // access, the shortcut and errors. Chrome owns it, so the page tools
+      // cannot script it.
+      const url = `chrome://extensions/?id=${chrome.runtime.id}`;
+      const tab = await chrome.tabs.create({ url, active: args.active !== false });
+      if (tab.id === undefined) return summarize(tab);
+      return summarize(await settle(tab.id));
+    }
     case 'tabs.remove':
       await chrome.tabs.remove(number(args, 'tabId'));
       return null;

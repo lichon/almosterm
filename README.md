@@ -29,7 +29,7 @@ on a pty that [xterm.js](https://xtermjs.org/) is wired straight into.
   running when the panel is closed, and opens it with `Ctrl+Shift+Y`
   (`Command+Shift+Y` on macOS), focusing the terminal
 - **Browser tools for an agent** — the extension's offscreen host speaks MCP:
-  eight tools to open and drive tabs (`snapshot` reads a page as an
+  nine tools to open and drive tabs (`snapshot` reads a page as an
   accessibility tree with `ref`s, `click`/`type` take them), for an agent on the
   other end of a `chrome.runtime` port
 - **xterm.js ergonomics** — fit on resize (SIGWINCH), copy on select, clickable links
@@ -215,9 +215,11 @@ The panel is the same `src/App.tsx`; only the transport differs:
 
 ### Browser tools for an agent
 
-The extension also exposes an **MCP server** for agents: eight tools to list,
+The extension also exposes an **MCP server** for agents: nine tools to list,
 open and close tabs, navigate, read a page as an accessibility tree, click, type
-and evaluate an expression. The server lives in the offscreen document (the one
+and evaluate an expression, plus one that opens the extension's own page in
+Chrome (`chrome://extensions/?id=…`, where its permissions, shortcut and errors
+live). The server lives in the offscreen document (the one
 context that outlives the panel), and the privileged half — `chrome.tabs`,
 `chrome.scripting` — runs in the service worker, which an offscreen document
 may not use.
@@ -398,7 +400,7 @@ xterm.js ──keys──▶ pty.write()                 src/components/Terminal
   `room:<name>:messages`, maps a frame to `{title, text}`, and its persisted
   settings
 - `extension/src/mcp/` — the MCP server: `core.ts` (JSON-RPC, one session per
-  transport), `tools.ts` (the eight tools and their schemas), `page.ts` (what is
+  transport), `tools.ts` (the nine tools and their schemas), `page.ts` (what is
   injected into the page and keeps the `ref` map). `extension/src/control.ts` is
   its privileged half in the service worker
 - `src/App.tsx` — boot state machine, drag & drop, uptime counters
