@@ -34,6 +34,19 @@ const FIXTURE = `<!doctype html>
   </script>
 </body></html>`;
 
+const STRICT = `<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="content-security-policy" content="require-trusted-types-for 'script'">
+<title>trusted types</title></head>
+<body><h1>trusted types page</h1>
+<script>
+  // Proves the policy is enforced: a raw-string eval is refused here.
+  let verdict = 'eval allowed';
+  try { eval('1'); } catch { verdict = 'eval blocked'; }
+  document.title = 'trusted types ' + verdict;
+</script>
+</body></html>`;
+
 if (!existsSync(join(extension, 'manifest.json'))) {
   console.log('dist-extension/ is missing: run `npm run build:extension` first');
   process.exit(1);
@@ -45,9 +58,9 @@ if (!chrome) {
   process.exit(1);
 }
 
-const fixture = createServer((_request, response) => {
+const fixture = createServer((request, response) => {
   response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-  response.end(FIXTURE);
+  response.end(request.url.startsWith('/strict') ? STRICT : FIXTURE);
 });
 await new Promise((done) => fixture.listen(FIXTURE_PORT, '127.0.0.1', done));
 
@@ -281,6 +294,21 @@ try {
 
   const evaluated = await call('evaluate', { tabId, expression: 'document.title + ":" + (1 + 1)' });
   check('evaluate runs in the page', textOf(evaluated).includes('mcp fixture:2'), textOf(evaluated));
+
+  // A Trusted Types page refuses raw-string scripts, so evaluate has to mint a
+  // TrustedScript through a policy instead of handing the string over.
+  const strict = await call('open_url', { url: `${url}strict` });
+  const strictTabId = Number(/tab (\d+)/.exec(textOf(strict))?.[1]);
+  check(
+    'the strict fixture enforces Trusted Types',
+    JSON.stringify(textOf(await call('evaluate', { tabId: strictTabId, expression: 'document.title' }))).includes(
+      'eval blocked',
+    ),
+    textOf(strict),
+  );
+  const strictValue = await call('evaluate', { tabId: strictTabId, expression: 'document.title.length > 0 && 2 + 2' });
+  check('evaluate reaches a Trusted Types page', textOf(strictValue).includes('4'), textOf(strictValue));
+  await call('close_tab', { tabId: strictTabId });
 
   const unknown = await rpc('tools/call', { name: 'no_such_tool', arguments: {} });
   check('an unknown tool is a JSON-RPC error', unknown?.error?.code === -32602, rpcError(unknown));

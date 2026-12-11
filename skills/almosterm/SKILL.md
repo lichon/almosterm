@@ -84,6 +84,7 @@ cannot be read with `snapshot` — open it for the user and say where it is.
 | `ref N is gone` | The document changed. Take a new snapshot. |
 | `the extension may not script this tab` | `chrome://`, the Web Store, other extensions' pages. Navigate elsewhere. |
 | `the page's Content-Security-Policy refused evaluation` | `evaluate` is blocked here; use snapshot/click/type. |
+| `the page's Trusted Types policy refused evaluation` | The page forbids the policy `evaluate` needs to build a script; use snapshot/click/type. |
 | `the browser tools did not answer in …` | The extension is not running, or its service worker is stuck. Ask the user to open the almosterm panel. |
 | transport error from your client | The MCP server is not connected at all — that is configuration, not the page. |
 

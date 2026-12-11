@@ -13,6 +13,14 @@ export function pageCall(kind: string, args: Record<string, unknown>): string {
     /** The reverse map: an element keeps its ref across snapshots. */
     ids: WeakMap<Element, number>;
     next: number;
+    /** Mints TrustedScripts on pages that enforce Trusted Types. */
+    script?: ScriptMaker;
+  }
+  interface ScriptMaker {
+    createScript(source: string): unknown;
+  }
+  interface TrustedTypes {
+    createPolicy(name: string, rules: { createScript: (source: string) => string }): ScriptMaker;
   }
   const store = globalThis as unknown as { __almostermMcp?: Scratch };
   const scratch: Scratch = (store.__almostermMcp ??= { refs: new Map(), ids: new WeakMap(), next: 1 });
@@ -235,22 +243,38 @@ export function pageCall(kind: string, args: Record<string, unknown>): string {
     throw new Error(`${describeOf(el)} takes no text`);
   }
 
+  /**
+   * `require-trusted-types-for 'script'` takes a script only as a TrustedScript,
+   * so a policy we own mints one. A page whose `trusted-types` list rules new
+   * policies out leaves the raw string, and evaluating it fails with the page's
+   * own complaint.
+   */
+  function trustedScript(source: string): string {
+    const types = (globalThis as unknown as { trustedTypes?: TrustedTypes }).trustedTypes;
+    if (!types) return source;
+    try {
+      const maker = (scratch.script ??= types.createPolicy('almosterm-mcp', { createScript: (text) => text }));
+      return maker.createScript(source) as string;
+    } catch {
+      return source;
+    }
+  }
+
   function evaluate(expression: unknown): string {
     const source = String(expression ?? '');
+    // Indirect eval keeps our own scope out of the expression, and it still
+    // takes a TrustedScript — the Function constructor does not (Chrome bug).
+    const run = (code: string): unknown => (0, eval)(trustedScript(code));
     try {
-      const fn = new Function(`return (${source}\n);`) as () => unknown;
-      return json(fn());
+      return json(run(`(${source}\n)`));
     } catch (error) {
-      if (error instanceof SyntaxError) {
-        // A statement rather than an expression: run it for its effect.
-        try {
-          const fn = new Function(source) as () => unknown;
-          return json(fn());
-        } catch (inner) {
-          throw new Error(messageOf(inner));
-        }
+      if (!(error instanceof SyntaxError)) throw new Error(messageOf(error));
+      // A statement rather than an expression: run it for its effect.
+      try {
+        return json(run(source));
+      } catch (inner) {
+        throw new Error(messageOf(inner));
       }
-      throw new Error(messageOf(error));
     }
   }
 
@@ -265,10 +289,14 @@ export function pageCall(kind: string, args: Record<string, unknown>): string {
   }
 
   function messageOf(error: unknown): string {
-    if (error instanceof EvalError || (error instanceof Error && /unsafe-eval|CSP/i.test(error.message))) {
-      return `the page's Content-Security-Policy refused evaluation (${String(error)})`;
+    const text = error instanceof Error ? error.message : String(error);
+    if (error instanceof EvalError || /unsafe-eval|CSP/i.test(text)) {
+      return `the page's Content-Security-Policy refused evaluation (${text})`;
     }
-    return error instanceof Error ? error.message : String(error);
+    if (/TrustedScript|TrustedString|Trusted Types/i.test(text)) {
+      return `the page's Trusted Types policy refused evaluation (${text})`;
+    }
+    return text;
   }
 
   switch (kind) {
