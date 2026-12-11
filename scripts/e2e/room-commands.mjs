@@ -17,7 +17,7 @@ try {
   check('boots to a shell', true);
 
   const raw = await app.evaluate(`(async () => {
-    const { roomCommand, runRoomCommand } = await import('/src/room/commands.ts');
+    const { roomCommand, roomUrl, runRoomCommand } = await import('/src/room/commands.ts');
     const message = (text, sender = 'bark') => ({ room: 'alerts', id: sender + text, sender, title: sender, text });
 
     const out = {};
@@ -36,6 +36,16 @@ try {
     const typed = [];
     out.ran = runRoomCommand(message('#ls -la'), (data) => typed.push(data));
     out.typed = typed;
+
+    // What counts as a URL for the browser to open
+    out.url = roomUrl(message('  https://example.com/a?b=1  '));
+    out.urlUpper = roomUrl(message('HTTP://Example.com/Path'));
+    out.urlBare = roomUrl(message('example.com'));
+    out.urlInProse = roomUrl(message('see https://example.com for the build'));
+    out.urlMultiline = roomUrl(message('https://one.example\\nhttps://two.example'));
+    out.urlHash = roomUrl(message('#open https://example.com'));
+    out.urlOwn = roomUrl(message('https://example.com', own));
+    out.urlNotHttp = roomUrl(message('javascript:alert(1)'));
 
     const chatter = [];
     out.skipped = runRoomCommand(message('just talking'), (data) => chatter.push(data));
@@ -70,6 +80,16 @@ try {
     out.skipped === false && out.chatterTyped.length === 0,
     joined(out.chatterTyped),
   );
+
+  check('a message that is only a URL is one to open', out.url === 'https://example.com/a?b=1', joined(out.url));
+  check('the scheme is case-insensitive and the path is kept', out.urlUpper === 'http://example.com/Path', joined(out.urlUpper));
+  check(
+    'a bare host, a sentence, a scheme-less line and our own frame are not URLs',
+    out.urlBare === null && out.urlInProse === null && out.urlNotHttp === null && out.urlOwn === null,
+    `${joined(out.urlBare)} / ${joined(out.urlInProse)} / ${joined(out.urlNotHttp)} / ${joined(out.urlOwn)}`,
+  );
+  check('only the first line of a frame is used', out.urlMultiline === 'https://one.example/', joined(out.urlMultiline));
+  check('a # command is not a URL', out.urlHash === null, joined(out.urlHash));
 
   // The same bytes, as keystrokes: Ctrl+U then the command, run by the real guest.
   await app.type('half typed');

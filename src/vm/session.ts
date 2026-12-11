@@ -10,7 +10,7 @@ import {
   type Pty,
 } from 'unkernel/web';
 import kernelUrl from 'unkernel/unkernel.wasm?url';
-import { runRoomCommand } from '../room/commands';
+import { roomUrl, runRoomCommand } from '../room/commands';
 import {
   RoomSession,
   connectionKey,
@@ -264,7 +264,8 @@ export function ownRoom(handlers: RoomHandlers, write: (data: string) => void): 
       session = new RoomSession(settings, {
         onState: handlers.onState,
         onMessage: (message) => {
-          if (speech?.tts) speak(message.text, speech.ttsSpeed);
+          // A link is not read aloud, and this page has no browser to open it in.
+          if (speech?.tts && !roomUrl(message)) speak(message.text, speech.ttsSpeed);
           // A `#` line from another member is typed into the guest and run.
           runRoomCommand(message, write);
           handlers.onMessage(message);

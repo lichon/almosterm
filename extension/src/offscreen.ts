@@ -10,7 +10,7 @@
 import { Terminal } from 'xterm';
 import { SerializeAddon } from 'xterm-addon-serialize';
 import type { InstanceStats } from 'unkernel/web';
-import { runRoomCommand } from '../../src/room/commands';
+import { roomUrl, runRoomCommand } from '../../src/room/commands';
 import { McpSession } from './mcp/core';
 import {
   RoomSession,
@@ -61,6 +61,10 @@ const ports = new Set<chrome.runtime.Port>();
 const agents = new Set<McpSession>();
 /** The one session the guest's `/mnt/host/mcp` files belong to. */
 let guestSession: McpSession | null = null;
+/** The room's session: it may open a URL and nothing else. */
+let roomSession: McpSession | null = null;
+/** What a room member is allowed to ask for; a broadcast is not the guest. */
+const ROOM_TOOLS = ['open_url'] as const;
 /** Ports that sent `attach` (a view that knows its size and boot settings). */
 const attached = new Set<chrome.runtime.Port>();
 
@@ -163,6 +167,35 @@ function guestAgent(): McpSession {
     send: (message) => kernel?.postMessage({ type: 'mcp.reply', line: JSON.stringify(message) }),
   });
   return guestSession;
+}
+
+/**
+ * The room's session. Narrow on purpose: a frame from the room may open a tab
+ * (`open_url`) and nothing else — the guest's agent is trusted like a local `#`
+ * line, a room member is only trusted with a URL.
+ */
+function roomAgent(): McpSession {
+  roomSession ??= new McpSession({
+    label: 'room',
+    control: { call: controlCall },
+    allow: ROOM_TOOLS,
+    // There is no caller to answer: the tab opening is the reply.
+    send: (message) => {
+      const error = (message as { error?: { message?: string } }).error;
+      if (error) console.warn(`room: could not open a url — ${error.message}`);
+    },
+  });
+  return roomSession;
+}
+
+/** `open_url` over the room's session, for a frame that was only a URL. */
+function openRoomUrl(url: string): void {
+  roomAgent().receive({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'open_url', arguments: { url } },
+  });
 }
 
 /** One tool call's worth of service-worker work; see `control.ts`. */
@@ -299,8 +332,13 @@ function syncRoom(settings: RoomSettings): void {
 
 function onRoomMessage(message: RoomMessage): void {
   const settings = roomSettings;
+  // A frame that is only a URL opens that page in the user's browser, and is
+  // not read aloud: a link spelled out loud helps nobody, and it is the one
+  // frame the browser answers itself.
+  const url = roomUrl(message);
   // The title is the sender or a bark headline: the body is what to hear.
-  if (settings?.tts) speak(message.text, settings.ttsSpeed);
+  if (settings?.tts && !url) speak(message.text, settings.ttsSpeed);
+  if (url) openRoomUrl(url);
   // A `#` line runs here, so a phone can drive the guest with no view open.
   if (kernel && !closing) {
     runRoomCommand(message, (data) => kernel?.postMessage({ type: 'input', data }));
@@ -317,6 +355,8 @@ function stopRoom(): void {
   room?.stop();
   room = null;
   joined = '';
+  roomSession?.close();
+  roomSession = null;
 }
 
 /** Room news for whichever panel is open; no panel is not an error. */

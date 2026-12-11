@@ -1,7 +1,8 @@
 /**
- * Room messages that are shell commands: text starting with `#` is typed into
- * the guest and run, so a phone (or any other member of the room) can drive the
- * terminal in the VM. Text without the `#` is only shown in the toast.
+ * Room messages that are instructions: text starting with `#` is typed into the
+ * guest and run, and text that is only an `http(s)` URL is opened in the
+ * browser (the extension's host does that; see `offscreen.ts`). Anything else
+ * is just shown in the toast.
  */
 import { SENDER, type RoomMessage } from './session';
 
@@ -17,6 +18,22 @@ export function roomCommand(message: RoomMessage): string | null {
   if (!line.startsWith('#')) return null;
   const command = line.slice(1).trim();
   return command || null;
+}
+
+/**
+ * The URL a room message carries, or null when it is not one. A frame whose
+ * first line is nothing but an `http(s)` URL is a "open this for me" from a
+ * phone; prose that merely mentions a link stays a message.
+ */
+export function roomUrl(message: RoomMessage): string | null {
+  if (message.sender === SENDER) return null;
+  const line = message.text.split(/\r?\n/, 1)[0].trim();
+  if (!/^https?:\/\/\S+$/i.test(line)) return null;
+  try {
+    return new URL(line).href;
+  } catch {
+    return null;
+  }
 }
 
 /**

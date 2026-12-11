@@ -65,7 +65,8 @@ The same commands also run when a room message's text starts with `#` — see
 frames — and shows each arriving message as a toast over the terminal (the
 shell's own line is left untouched, so nothing is typed into the guest).
 `#config tts on` also reads each message's body aloud — never its title, which
-is only the sender or a bark headline.
+is only the sender or a bark headline, and never a message that is only a link:
+the URL is opened instead (see [Commands from the room](#commands-from-the-room)).
 
 ```
 #config supabase-url https://<project-ref>.supabase.co
@@ -119,9 +120,18 @@ its stdin. To keep the injected command from being glued onto something
 half-typed at the prompt, the page kills the current input line (Ctrl+U) before
 typing it; anything already typed there is lost.
 
+A frame whose text is **only a URL** (`https://…`, nothing else on the line) is
+opened instead, as a new tab in the user's Chrome — a phone pastes a link and
+the page appears where their logins already are. It is not read aloud even with
+`tts` on (spelling out a URL helps nobody), and it needs the extension: the
+browser tools live in its host, so the web build only toasts it. Prose that
+mentions a link stays a message.
+
 Two cautions. Anyone who can broadcast into the joined room can run commands in
-the guest, so only join rooms you trust — there is no allow-list, and the guest
-has the network and a persistent disk. And a command sent by another `almosterm`
+the guest, so only join rooms you trust — there is no allow-list for `#` lines,
+and the guest has the network and a persistent disk. A URL from the room reaches
+the browser through one tool only (`open_url`): a broadcast cannot read, click or
+run JavaScript in the user's tabs. And a command sent by another `almosterm`
 page is ignored, because every page broadcasts under that same name.
 
 The client speaks Realtime protocol **1.0.0**, the same JSON wire format the
@@ -193,9 +203,10 @@ The panel is the same `src/App.tsx`; only the transport differs:
   paints its dark background before the stylesheet loads. Chrome's own
   side-panel slide-in is browser UI; an extension cannot turn that off.
 - The **room** is the guest host's as well: the offscreen document holds the
-  subscription, so `tts` keeps speaking and `#` lines from the room keep running
-  with the panel closed. The panel only sends settings and shows what the host
-  reports (`room.state` / `room.message` over `chrome.runtime` messaging).
+  subscription, so `tts` keeps speaking, `#` lines from the room keep running and
+  a URL pasted into the room opens a tab while the panel is closed. The panel
+  only sends settings and shows what the host reports (`room.state` /
+  `room.message` over `chrome.runtime` messaging).
 - Everything else — local commands, rooms, drag & drop, the persisted data
   disk in IndexedDB, `#config wisp` networking — behaves as on the web. The
   side panel's narrow layout wraps the status bar instead of overflowing.
@@ -302,8 +313,8 @@ tool that cannot script the page you are looking at is useless, and `activeTab`
 (granted only by clicking the icon) is revoked as soon as the tab navigates. And
 anything that can open an `almosterm.agent` port can drive the browser: today
 that is only this extension's own pages, which is why the port is the whole
-authorisation story. The guest and the room get their own transports, with a
-narrower tool list, later.
+authorisation story. The guest gets its own transport with the full tool list;
+the room gets a narrower one — a broadcast may call `open_url` and nothing else.
 
 Not there yet: real input events, canvas/WebGL pages, file pickers and network
 capture need `chrome.debugger` (which shows a permanent "almosterm started

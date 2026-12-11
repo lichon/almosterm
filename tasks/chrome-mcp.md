@@ -150,8 +150,9 @@ is the same shape `startCapture()` in `sw.js` already uses.
 - [x] `extension/src/chrome.d.ts` — `tabs`, `scripting`, `sidePanel`, `offscreen`, `windows`, `commands` as used
 - [x] `src/vm/session.ts` — `GuestHost.watchHost` hands the `/mnt/host` `MemoryFs` to whoever boots in the same thread
 - [x] `extension/src/kernel-worker.ts` — installs the file bridge at boot and relays `mcp.request` / `mcp.reply` to the offscreen document
-- [ ] `src/room/settings.ts`  ← step 3 — `channelId(room, topic?)`
-- [ ] `src/room/session.ts`  ← step 3 — `sendFrame`, raw `onFrame`, an `mcp` event
+- [x] `src/room/commands.ts`  ← step 3 — `roomUrl`: a frame that is only an `http(s)` URL is a request to open it
+- [ ] `src/room/settings.ts`  ← step 3 — `channelId(room, topic?)` (not needed: no separate `mcp` channel)
+- [ ] `src/room/session.ts`  ← step 3 — `sendFrame`, raw `onFrame`, an `mcp` event (not needed, see below)
 - [x] `src/vm/localCommands.ts` — `#mcp [call|tools|<json>]`: a real client of the server (`src/vm/agent.ts` is the seam, `ownAgent()`); the web build says where the tools live
 - [x] `README.md` — the browser tools for step 1, the `<all_urls>` cost, and what the later transports will add
 - [ ] `tasks/lessons.md` — only if this teaches something
@@ -374,3 +375,32 @@ the protocol:
 `scripts/e2e/mcp.mjs` now asserts all three (18 checks): the instructions
 mention `open_url`, the names are the intent-verbs, and every tool carries a
 title and a real description.
+
+## Step 3, as built: URLs from the room, not an `mcp` channel
+
+The room wanted one thing from the browser tools, not a transport for all of
+them: a frame whose text is *only* an `http(s)` URL opens that page in a real
+tab, so a link pasted from a phone lands where the logins are. So step 3 landed
+narrower than the plan:
+
+- `src/room/commands.ts` grew `roomUrl(message)`: first line only, no whitespace,
+  `http:`/`https:` only, our own `SENDER` dropped (same guard as `#` lines). A
+  sentence that happens to contain a link is still just a message.
+- `extension/src/offscreen.ts` keeps a third `McpSession` (`label: 'room'`)
+  whose `allow` is `['open_url']` and whose `send` only logs an error — there is
+  no caller to answer, the tab opening is the reply. It is closed when the room
+  is left, and it needs no kernel: a URL opens with the guest stopped.
+- No `room:<name>:mcp` channel, no token, no frame shapes: an agent driving the
+  browser from a phone is not what this pass asked for, and a broadcast that can
+  call only `open_url` cannot read or click in the user's tabs either.
+
+Verified: `npm run typecheck`; `scripts/e2e/room-commands.mjs` (**16/16**,
+5 new checks on `roomUrl`: normalization, prose, bare host, `javascript:`, our
+own frame, multi-line); `npm run e2e:extension` (25/25, 18/18, 11/11) — the
+offscreen document still serves the agent and the guest with the room session
+in it.
+
+Not covered: the wiring from a *live* room frame to `open_url` needs a Supabase
+project, so the socket path is untested end to end (as in `room-commands.mjs`,
+which drives the pure classifier and then the real guest). The MCP half of the
+path is the one `mcp.mjs` already proves.
