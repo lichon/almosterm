@@ -4,7 +4,7 @@ import { Terminal, type TerminalApi } from './components/Terminal';
 import { BootScreen } from './components/BootScreen';
 import { StatusBar, type GuestState } from './components/StatusBar';
 import { RoomToast } from './components/RoomToast';
-import { bootGuest, ownRoom, type Guest } from './vm/session';
+import { bootGuest, ownAgent, ownRoom, type Guest } from './vm/session';
 import { LocalInput, type LocalCommandContext, type LocalConfig } from './vm/localCommands';
 import {
   ROOM_FIELDS,
@@ -182,6 +182,10 @@ const App: React.FC = () => {
   // Lines like `#reload` are handled here and never reach the guest. The input
   // handler outlives renders (it holds the local line while it is typed), so it
   // reads a context that every render refreshes instead of being recreated.
+  // The browser tools (an extension's offscreen host); null on the web, where
+  // `#mcp` explains that instead of failing.
+  const agent = useMemo(() => ownAgent(), []);
+
   const localContext = useRef<LocalCommandContext | null>(null);
   localContext.current = terminal
     ? {
@@ -213,6 +217,7 @@ const App: React.FC = () => {
           room: () => describeRoom(roomState, room),
         } satisfies LocalConfig,
         ttsSpeed: () => room.ttsSpeed,
+        mcp: agent,
         channel: {
           send: async (text) => {
             const owner = roomOwner.current;

@@ -21,13 +21,18 @@
     "default_path": "sidepanel.html"
   },
   "background": {
-    "service_worker": "sw.js"
+    "service_worker": "sw.js",
+    "type": "module"
   },
   "permissions": [
     "sidePanel",
     "offscreen",
     "activeTab",
-    "scripting"
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
   ],
   "commands": {
     "focus-guest": {

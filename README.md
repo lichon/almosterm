@@ -28,6 +28,10 @@ on a pty that [xterm.js](https://xtermjs.org/) is wired straight into.
   an MV3 extension that boots the guest offline from its bundled image, keeps it
   running when the panel is closed, and opens it with `Ctrl+Shift+Y`
   (`Command+Shift+Y` on macOS), focusing the terminal
+- **Browser tools for an agent** — the extension's offscreen host speaks MCP:
+  eight tools to open and drive tabs (`snapshot` reads a page as an
+  accessibility tree with `ref`s, `click`/`type` take them), for an agent on the
+  other end of a `chrome.runtime` port
 - **xterm.js ergonomics** — fit on resize (SIGWINCH), copy on select, clickable links
 - **Local commands** — a `#` at the prompt is handled by the page, not the guest:
   `#reload` reloads, `#reset` wipes the disk, `#tts [text]` reads text (or the
@@ -49,6 +53,7 @@ Ctrl+C drops it, backspace over the `#` leaves it.
 | `#tts [text]` | Speak `text` with the browser's speech synthesis, or the visible screen when no text is given |
 | `#config [name [value]]` | Show or set the machine (Wisp servers, CPUs, memory) and room settings; `#config` alone prints them all |
 | `#c <text>` | Send `text` into the joined Supabase room |
+| `#mcp [call|tools]` | Call the browser tools the Chrome extension serves ([details](#browser-tools-for-an-agent)) |
 
 The same commands also run when a room message's text starts with `#` — see
 [Commands from the room](#commands-from-the-room).
@@ -197,6 +202,113 @@ The panel is the same `src/App.tsx`; only the transport differs:
   Opening the panel in a second window attaches a second view to the same
   guest.
 
+### Browser tools for an agent
+
+The extension also exposes an **MCP server** for agents: eight tools to list,
+open and close tabs, navigate, read a page as an accessibility tree, click, type
+and evaluate an expression. The server lives in the offscreen document (the one
+context that outlives the panel), and the privileged half — `chrome.tabs`,
+`chrome.scripting` — runs in the service worker, which an offscreen document
+may not use.
+
+From the terminal, `#mcp` is a client of it:
+
+```
+#mcp                                   how to use it
+#mcp tools                             the tools it serves
+#mcp call open_url {"url":"https://example.com"}
+#mcp call snapshot {"tabId":1234}
+#mcp call list_tabs
+#mcp {"method":"tools/list"}           any JSON-RPC request, verbatim
+```
+
+A tool's answer is printed as text, so `#mcp call snapshot {"tabId":…}` puts the
+page's accessibility tree on the terminal — refs and all — and `#mcp call click
+{"tabId":…,"ref":9}` uses one. On the web build `#mcp` says where the tools
+live instead: they belong to the extension's offscreen host.
+
+```js
+// In any extension page (the console of sidepanel.html, a DevTools snippet):
+const port = chrome.runtime.connect({ name: 'almosterm.agent' });
+let id = 0;
+const rpc = (method, params = {}) =>
+  new Promise((resolve) => {
+    const mine = ++id;
+    port.onMessage.addListener(function listen(message) {
+      if (message.id !== mine) return;
+      port.onMessage.removeListener(listen);
+      resolve(message);
+    });
+    port.postMessage({ jsonrpc: '2.0', id: mine, method, params });
+  });
+
+await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'me', version: '0' } });
+const opened = await rpc('tools/call', { name: 'open_url', arguments: { url: 'https://example.com' } });
+```
+
+`snapshot` returns the page as indented `role "name" [ref=N]` lines; `click` and
+`type` take those refs, and a ref keeps its number across snapshots so
+`snapshot {diff: true}` reports only what changed. `evaluate` runs in the page's
+own world, so a strict Content-Security-Policy can refuse it.
+
+### From inside the guest
+
+The guest has no `chrome.*`, so the host publishes a **mailbox** in the shared
+`/mnt/host` directory and a **stdio shim** that speaks MCP over it:
+
+| Path | What it is |
+| --- | --- |
+| `/mnt/host/mcp/req` | append one JSON-RPC line per request |
+| `/mnt/host/mcp/res` | one reply line per request, in the order answered, matched by the `id` you chose |
+| `/mnt/host/mcp/mcp-hostfs` | an MCP stdio server — a shell script, executable, nothing to install |
+| `/mnt/host/mcp/mcp.json` | a client config naming it |
+| `/mnt/host/mcp/SKILL.md` | the instructions for an agent using it |
+
+So an agent in the guest needs one line of configuration — no `apk`, no build
+step, no socket:
+
+```json
+{ "mcpServers": { "almosterm": { "command": "/mnt/host/mcp/mcp-hostfs", "args": [] } } }
+```
+
+By hand it is a pipe:
+
+```sh
+printf '%s
+' '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_tabs","arguments":{}}}'   | /mnt/host/mcp/mcp-hostfs
+```
+
+The shim is a `while read` loop: it appends the request, waits for the matching
+`id` in `res`, prints the reply, and answers `-32000` itself if the host stays
+silent for 30 s. It ignores notifications (no `id`, no answer) and flushes one
+line per reply, which is what an stdio client expects.
+
+`req` is polled every 200 ms and read incrementally, so appending is all a client
+does (`> req` also works: a shorter file restarts the reader). `res` is a
+*computed* file — re-evaluated on every open — because the guest caches what it
+reads: a reply file it opened while empty would otherwise stay empty to it
+forever. That is why `cat`, `grep` and the shim's poll all see the bytes that
+exist now.
+
+`SKILL.md` is the same file as `skills/almosterm/SKILL.md` in this repository,
+bundled into the extension so the two cannot drift. It is what an agent should
+read before driving the browser: when to open a page instead of fetching it, the
+`snapshot` → ref → `click`/`type` loop, and what each error means. Point an agent
+outside the VM at it by copying or linking the directory —
+`~/.pi/skills/almosterm` for Pi, `~/.claude/skills/almosterm` for Claude Code.
+
+Two costs to know about. The manifest asks for **`<all_urls>`** and `tabs`: a
+tool that cannot script the page you are looking at is useless, and `activeTab`
+(granted only by clicking the icon) is revoked as soon as the tab navigates. And
+anything that can open an `almosterm.agent` port can drive the browser: today
+that is only this extension's own pages, which is why the port is the whole
+authorisation story. The guest and the room get their own transports, with a
+narrower tool list, later.
+
+Not there yet: real input events, canvas/WebGL pages, file pickers and network
+capture need `chrome.debugger` (which shows a permanent "almosterm started
+debugging this browser" bar), so they are a separate opt-in.
+
 ## Configuration
 
 The machine is sized at boot: `#config` in the page, `?cpus=8&mem=2g` on the
@@ -273,6 +385,10 @@ xterm.js ──keys──▶ pty.write()                 src/components/Terminal
 - `src/room/` — the Supabase Realtime session (`@supabase/supabase-js`): joins
   `room:<name>:messages`, maps a frame to `{title, text}`, and its persisted
   settings
+- `extension/src/mcp/` — the MCP server: `core.ts` (JSON-RPC, one session per
+  transport), `tools.ts` (the eight tools and their schemas), `page.ts` (what is
+  injected into the page and keeps the `ref` map). `extension/src/control.ts` is
+  its privileged half in the service worker
 - `src/App.tsx` — boot state machine, drag & drop, uptime counters
 - `worker/index.ts` — serves the built assets; the app itself is a static SPA
 
@@ -312,6 +428,17 @@ E2E_QUERY='?cpus=2&mem=2g' node scripts/e2e/browser-boot.mjs   # URL overrides
   refuses `--load-extension`, so the test loads it with
   `Extensions.loadUnpacked` over CDP (which needs
   `--enable-unsafe-extension-debugging`)
+- `scripts/e2e/mcp.mjs` — an extension page opens an `almosterm.agent` port and
+  drives a real page through the tools: `initialize`, `tools/list`, `open_url` on
+  a fixture served over HTTP, `snapshot` (and that a ref survives into `click`
+  and `type`), a `diff` that names only what the click changed, `evaluate`, a
+  JSON-RPC error for an unknown tool, and `close_tab`. It then types at the
+  prompt: `#mcp tools`, `#mcp call list_tabs` and bare `#mcp`
+- `scripts/e2e/mcp-guest.mjs` — the same server from inside the guest, the way
+  an agent there uses it: `test -f` the two files, append a `tools/list` line to
+  `/mnt/host/mcp/req`, wait with a shell loop, `cat` the answer; then a
+  `tools/call` line appended after it, and the reply count proving both were
+  answered. No helper binary and no fake server
 
 The browser tests drive Chrome over CDP from Node (no Playwright); each case has
 a 10 s budget. Set `CHROME_PATH` if Chrome is not in a standard location.

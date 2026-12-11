@@ -19,6 +19,7 @@ import {
 } from '../room/session';
 import { isRoomActive, type RoomSettings } from '../room/settings';
 import { speak } from '../speech';
+import type { AgentClient } from './agent';
 import { DATA_DISK, DISTRO_URL, HOST_DIR } from './config';
 import type { BootSettings } from './settings';
 
@@ -69,6 +70,12 @@ export interface GuestHost {
   distro?: BlockDevice | string;
   /** What `wipe()` reloads; a worker has no page to reload. */
   reload?: () => void;
+  /**
+   * The `/mnt/host` file system, handed to the caller that boots in the same
+   * thread. The extension uses it to serve MCP over two files (see
+   * `extension/src/mcp/host-fs.ts`); a plain page passes nothing.
+   */
+  watchHost?: (host: MemoryFs) => void;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -104,6 +111,7 @@ export async function bootGuest(
     worker = true,
     distro = DISTRO_URL,
     reload = () => location.reload(),
+    watchHost,
   } = hostOptions;
   const support = await checkSupport();
   if (!support.ok) {
@@ -113,6 +121,7 @@ export async function bootGuest(
   }
 
   const host = new MemoryFs();
+  watchHost?.(host);
   const net: NetSpec = {
     kind: 'net',
     backend: { kind: 'wisp', servers: boot.servers },
@@ -215,6 +224,14 @@ export async function bootGuest(
       reload();
     },
   };
+}
+
+/**
+ * The browser tools belong to the extension: its offscreen document is what
+ * serves them, and a page has no host behind it.
+ */
+export function ownAgent(): AgentClient | null {
+  return null;
 }
 
 /**

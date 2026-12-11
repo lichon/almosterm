@@ -29,6 +29,11 @@ export default defineConfig({
       input: {
         sidepanel: resolve(root, 'extension/sidepanel.html'),
         offscreen: resolve(root, 'extension/offscreen.html'),
+        // The manifest names the worker, so its file name cannot be hashed.
+        sw: resolve(root, 'extension/src/sw.ts'),
+      },
+      output: {
+        entryFileNames: (chunk) => (chunk.name === 'sw' ? 'sw.js' : 'assets/[name]-[hash].js'),
       },
     },
   },

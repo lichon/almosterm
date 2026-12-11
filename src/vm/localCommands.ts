@@ -3,6 +3,7 @@
  * handled in the page and never reaches the guest, e.g. `#reload`.
  */
 import { speak } from '../speech';
+import type { AgentClient, AgentReply } from './agent';
 
 const PREFIX = '#';
 
@@ -39,6 +40,8 @@ export interface LocalCommandContext {
   config: LocalConfig;
   /** The room `#c` sends into. */
   channel: LocalChannel;
+  /** The browser tools' server, or null when this build has none. */
+  readonly mcp: AgentClient | null;
   /** The speech rate `#tts` reads at, matching the `tts-speed` setting. */
   ttsSpeed(): number;
 }
@@ -110,7 +113,82 @@ const COMMANDS: Record<string, LocalCommand> = {
       if (said === 'unsupported') return 'this browser has no speech synthesis';
     },
   },
+  mcp: {
+    usage: '#mcp [call|tools]',
+    summary: 'Call the browser tools the Chrome extension serves',
+    run: (args, context) => {
+      const client = context.mcp;
+      if (!client) return 'the browser tools ship with the Chrome extension; this page has none';
+
+      const line = args.trim();
+      if (!line) {
+        return [
+          '#mcp tools                        list the tools',
+          '#mcp call <tool> [json]           call one with its arguments',
+          '#mcp {"method":"…","params":{…}}  send any JSON-RPC request',
+          'in the guest: append a line to /mnt/host/mcp/req, read /mnt/host/mcp/res',
+        ].join('\n');
+      }
+
+      const words = line.split(/\s+/);
+      let method: string;
+      let params: Record<string, unknown> = {};
+      if (words[0] === 'tools') {
+        method = 'tools/list';
+      } else if (words[0] === 'call') {
+        const name = words[1];
+        if (!name) return 'usage: #mcp call <tool> [json]';
+        const json = words.slice(2).join(' ');
+        const parsed = json ? parseJson(json) : {};
+        if (typeof parsed !== 'object' || parsed === null) {
+          return `the arguments are not a JSON object: ${json}`;
+        }
+        method = 'tools/call';
+        params = { name, arguments: parsed };
+      } else if (line.startsWith('{')) {
+        const message = parseJson(line);
+        if (typeof message !== 'object' || message === null) return '#mcp expects a JSON object';
+        const sent = message as { method?: unknown; params?: unknown };
+        if (typeof sent.method !== 'string' || !sent.method) return 'the message needs a method';
+        method = sent.method;
+        params =
+          typeof sent.params === 'object' && sent.params !== null
+            ? (sent.params as Record<string, unknown>)
+            : {};
+      } else {
+        return `unknown #mcp form '${words[0]}'; try #mcp`;
+      }
+
+      return client.request(method, params).then((reply) => describeReply(method, reply));
+    },
+  },
 };
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A reply as one block of terminal text: a diff-free summary, not raw JSON. */
+function describeReply(method: string, reply: AgentReply): string {
+  if (reply.error) return `error ${reply.error.code}: ${reply.error.message}`;
+  const result = reply.result as
+    | { tools?: Array<{ name: string; description?: string }>; content?: Array<{ text?: string }>; isError?: boolean }
+    | undefined;
+  if (method === 'tools/list') {
+    const tools = result?.tools ?? [];
+    if (tools.length === 0) return 'the server offers no tools';
+    return tools.map((tool) => tool.name).join(' · ');
+  }
+  if (method === 'tools/call') {
+    const body = (result?.content ?? []).map((part) => part.text ?? '').join('\n');
+    return result?.isError ? `the tool failed: ${body}` : body || 'the tool returned nothing';
+  }
+  return JSON.stringify(reply.result ?? null);
+}
 
 /** Terminal columns a code point covers: East Asian wide forms and emoji take two. */
 function columnsOf(char: string): number {

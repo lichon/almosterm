@@ -7,11 +7,16 @@
 import type { InstanceStats } from 'unkernel/web';
 import type { RoomHandlers, RoomMessage, RoomOwner, RoomState } from '../../src/room/session';
 import type { RoomSettings } from '../../src/room/settings';
+import type { AgentClient, AgentReply } from '../../src/vm/agent';
 import { HOST_DIR } from '../../src/vm/config';
 import type { BootSettings } from '../../src/vm/settings';
 import type { Guest, GuestEvents, GuestSize } from '../../src/vm/session';
 
 const PORT_NAME = 'almosterm.guest';
+/** Where the browser tools are asked for (`extension/src/mcp/core.ts`). */
+const AGENT_PORT = 'almosterm.agent';
+/** One `#mcp` line should not hang a terminal. */
+const AGENT_TIMEOUT_MS = 10_000;
 /** How long to wait for a host to answer a fresh port (it may be loading). */
 const ATTACH_MS = 500;
 /** Attempts while the offscreen document is being created. */
@@ -266,13 +271,64 @@ export function ownRoom(handlers: RoomHandlers, _write: (data: string) => void):
 }
 
 async function ensureHost(): Promise<void> {
-  let reply: { ok?: true; error?: string } | undefined;
+  let reply: { ok?: boolean; error?: string } | undefined;
   try {
     reply = await chrome.runtime.sendMessage({ type: 'guest.ensure' });
   } catch (error) {
     throw new Error(`the guest host could not start: ${describe(error)}`);
   }
   if (reply?.error) throw new Error(`the guest host could not start: ${reply.error}`);
+}
+
+/**
+ * The browser tools, through a port of their own: the MCP server is in the
+ * offscreen document, which is also why `#mcp` works with the panel reopened.
+ */
+export function ownAgent(): AgentClient {
+  return { request: (method, params) => askAgent(method, params ?? {}) };
+}
+
+let agentPort: chrome.runtime.Port | null = null;
+const waiting = new Map<number, (reply: AgentReply) => void>();
+let agentId = 0;
+
+async function askAgent(method: string, params: Record<string, unknown>): Promise<AgentReply> {
+  await ensureHost();
+  const port = connectAgent();
+  const id = ++agentId;
+  return await new Promise<AgentReply>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      waiting.delete(id);
+      reject(new Error(`${method}: the browser tools did not answer in ${AGENT_TIMEOUT_MS} ms`));
+    }, AGENT_TIMEOUT_MS);
+    waiting.set(id, (reply) => {
+      clearTimeout(timer);
+      resolve(reply);
+    });
+    port.postMessage({ jsonrpc: '2.0', id, method, params });
+  });
+}
+
+function connectAgent(): chrome.runtime.Port {
+  if (agentPort) return agentPort;
+  const port = chrome.runtime.connect({ name: AGENT_PORT });
+  port.onMessage.addListener((message: unknown) => {
+    const reply = message as AgentReply & { id?: unknown };
+    const id = typeof reply.id === 'number' ? reply.id : -1;
+    const settle = waiting.get(id);
+    if (!settle) return;
+    waiting.delete(id);
+    settle(reply);
+  });
+  port.onDisconnect.addListener(() => {
+    if (agentPort === port) agentPort = null;
+    for (const [id, settle] of waiting) {
+      waiting.delete(id);
+      settle({ error: { code: -32000, message: 'the browser tools closed the session' } });
+    }
+  });
+  agentPort = port;
+  return port;
 }
 
 function describe(error: unknown): string {

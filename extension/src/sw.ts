@@ -1,11 +1,21 @@
+/**
+ * The service worker: it opens the side panel and keeps the guest host alive.
+ * It is also the only context that may use `chrome.tabs`/`chrome.scripting`, so
+ * the browser tools (`control.ts`) run here while their MCP server lives in the
+ * offscreen document.
+ */
+import { installControl } from './control';
+
+installControl();
+
 // Clicking the toolbar icon opens the guest in the side panel.
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
 // The guest lives in an offscreen document so closing the side panel only
 // detaches the view. The panel asks for it before connecting.
-let creating = null;
+let creating: Promise<void> | null = null;
 
-async function ensureGuestHost() {
+async function ensureGuestHost(): Promise<void> {
   if (await chrome.offscreen.hasDocument()) return;
   if (!creating) {
     creating = chrome.offscreen
@@ -22,7 +32,7 @@ async function ensureGuestHost() {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-  if (message?.type !== 'guest.ensure') return;
+  if ((message as { type?: string } | null)?.type !== 'guest.ensure') return;
   ensureGuestHost().then(
     () => respond({ ok: true }),
     (error) => respond({ error: error instanceof Error ? error.message : String(error) }),
@@ -32,9 +42,9 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
 
 // --- Keyboard shortcut: open the panel (or keep it open) and focus the terminal.
 
-let lastWindowId;
+let lastWindowId: number | undefined;
 
-function rememberWindow(windowId) {
+function rememberWindow(windowId: number | undefined): void {
   if (windowId !== undefined && windowId !== chrome.windows.WINDOW_ID_NONE) {
     lastWindowId = windowId;
   }
@@ -45,7 +55,10 @@ chrome.tabs.onActivated.addListener(({ windowId }) => rememberWindow(windowId));
 chrome.tabs.onUpdated.addListener((_tabId, _change, tab) => {
   if (tab.active) rememberWindow(tab.windowId);
 });
-chrome.windows.getLastFocused((window) => rememberWindow(window?.id));
+chrome.windows.getLastFocused().then(
+  (window) => rememberWindow(window?.id),
+  () => {},
+);
 
 async function openPanel() {
   // Chrome 158 resolves this constant; older versions want a real window id.
@@ -64,7 +77,7 @@ async function openPanel() {
 }
 
 /** Ask the panel to focus its terminal; resolves whether Chrome also focused it. */
-async function focusTerminal() {
+async function focusTerminal(): Promise<boolean> {
   for (let attempt = 0; attempt < 25; attempt++) {
     try {
       const reply = await chrome.runtime.sendMessage({ type: 'guest.focus' });
@@ -83,7 +96,7 @@ async function focusTerminal() {
  * a small bar in the focused page takes the keystrokes and forwards them to the
  * guest. Escape or a click anywhere ends it.
  */
-async function startCapture() {
+async function startCapture(): Promise<boolean> {
   try {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (!tab?.id) return false;
@@ -96,14 +109,15 @@ async function startCapture() {
 }
 
 /** Runs in the page (injected, self-contained). */
-function captureKeyboard() {
+function captureKeyboard(): void {
   const MARK = '__almostermKeyboard';
-  if (window[MARK]) {
-    window[MARK].focus();
+  const store = window as unknown as Record<string, { focus(): void } | undefined>;
+  if (store[MARK]) {
+    store[MARK]?.focus();
     return;
   }
 
-  const send = (data) => {
+  const send = (data: string | undefined): void => {
     if (!data) return;
     try {
       chrome.runtime.sendMessage({ type: 'guest.input', data });
@@ -112,7 +126,7 @@ function captureKeyboard() {
     }
   };
 
-  const previous = document.activeElement;
+  const previous = document.activeElement as HTMLElement | null;
   const bar = document.createElement('div');
   bar.id = 'almosterm-capture';
   bar.textContent = 'Typing to almosterm · Esc to stop';
@@ -148,7 +162,7 @@ function captureKeyboard() {
     if (stopped) return;
     stopped = true;
     bar.remove();
-    delete window[MARK];
+    delete store[MARK];
     try {
       if (previous && previous.focus) previous.focus();
     } catch {
@@ -156,7 +170,7 @@ function captureKeyboard() {
     }
   };
 
-  const bytesFor = (event) => {
+  const bytesFor = (event: KeyboardEvent): string | null => {
     const { key, ctrlKey, altKey, metaKey, shiftKey } = event;
     if (metaKey) return null;
     // AltGr arrives as Ctrl+Alt on Windows; it is text, not a control code.
@@ -236,8 +250,9 @@ function captureKeyboard() {
     input.value = '';
   });
   input.addEventListener('input', (event) => {
-    if (composing || event.isComposing) return;
-    if (event.data && event.inputType?.startsWith('insert')) send(event.data);
+    const typed = event as InputEvent;
+    if (composing || typed.isComposing) return;
+    if (typed.data && typed.inputType?.startsWith('insert')) send(typed.data);
     input.value = '';
   });
   input.addEventListener('paste', (event) => {
@@ -252,7 +267,7 @@ function captureKeyboard() {
   });
 
   document.documentElement.appendChild(bar);
-  window[MARK] = { focus: () => input.focus({ preventScroll: true }) };
+  store[MARK] = { focus: () => input.focus({ preventScroll: true }) };
   input.focus({ preventScroll: true });
 }
 

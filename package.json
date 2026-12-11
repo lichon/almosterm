@@ -15,7 +15,7 @@
     "build:extension": "node scripts/build-extension.mjs",
     "prebuild:extension": "node scripts/fetch-distro.mjs",
     "e2e": "node scripts/e2e/node-boot.mjs && node scripts/e2e/browser-boot.mjs && node scripts/e2e/browser-guest.mjs && node scripts/e2e/image-cache.mjs && node scripts/e2e/local-config.mjs && node scripts/e2e/room-commands.mjs && node scripts/e2e/cn-backspace.mjs && node scripts/e2e/reset.mjs && npm run e2e:extension",
-    "e2e:extension": "npm run build:extension && node scripts/e2e/extension.mjs",
+    "e2e:extension": "npm run build:extension && node scripts/e2e/extension.mjs && node scripts/e2e/mcp.mjs && node scripts/e2e/mcp-guest.mjs",
     "deploy": "npm run build && wrangler deploy",
     "cf-dev": "wrangler dev",
     "cf-deploy": "wrangler deploy",

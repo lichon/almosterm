@@ -11,6 +11,7 @@ import { Terminal } from 'xterm';
 import { SerializeAddon } from 'xterm-addon-serialize';
 import type { InstanceStats } from 'unkernel/web';
 import { runRoomCommand } from '../../src/room/commands';
+import { McpSession } from './mcp/core';
 import {
   RoomSession,
   connectionKey,
@@ -22,6 +23,8 @@ import { speak } from '../../src/speech';
 import type { BootSettings } from '../../src/vm/settings';
 
 const PORT_NAME = 'almosterm.guest';
+/** Where the browser tools are asked for; see `mcp/core.ts`. */
+const AGENT_PORT = 'almosterm.agent';
 /** Rows kept for a reattaching view; the panel's own terminal keeps more. */
 const SCROLLBACK = 1000;
 
@@ -45,6 +48,8 @@ interface OutputChunk {
 }
 type KernelMessage =
   | { type: 'ready'; memoryMiB: number }
+  /** One JSON-RPC request the guest wrote to `/mnt/host/mcp/req`. */
+  | { type: 'mcp.request'; line: string }
   | { type: 'error'; message: string }
   | OutputChunk
   | { type: 'exit'; reason: string }
@@ -52,6 +57,10 @@ type KernelMessage =
   | { type: 'done'; id: number };
 
 const ports = new Set<chrome.runtime.Port>();
+/** Sessions of the browser tools: a port is the client, so they die with it. */
+const agents = new Set<McpSession>();
+/** The one session the guest's `/mnt/host/mcp` files belong to. */
+let guestSession: McpSession | null = null;
 /** Ports that sent `attach` (a view that knows its size and boot settings). */
 const attached = new Set<chrome.runtime.Port>();
 
@@ -110,6 +119,10 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, respond) => {
 });
 
 chrome.runtime.onConnect.addListener((port: chrome.runtime.Port) => {
+  if (port.name === AGENT_PORT) {
+    attachAgent(port);
+    return;
+  }
   if (port.name !== PORT_NAME) return;
   ports.add(port);
   port.postMessage({ type: 'attached' });
@@ -119,6 +132,46 @@ chrome.runtime.onConnect.addListener((port: chrome.runtime.Port) => {
     attached.delete(port);
   });
 });
+
+/**
+ * One MCP session per port. A page is a trusted local caller, so it gets every
+ * tool; the guest and (later) the room will narrow that with `allow`.
+ */
+function attachAgent(port: chrome.runtime.Port): void {
+  const session = new McpSession({
+    label: 'page',
+    control: { call: controlCall },
+    send: (message) => port.postMessage(message),
+  });
+  agents.add(session);
+  port.onMessage.addListener((message: unknown) => session.receive(message));
+  port.onDisconnect.addListener(() => {
+    agents.delete(session);
+    session.close();
+  });
+}
+
+/**
+ * The guest's session: `/mnt/host/mcp/req` → this → `/mnt/host/mcp/res`. It
+ * outlives any request, because a session is where `snapshot` keeps the tree it
+ * diffs against.
+ */
+function guestAgent(): McpSession {
+  guestSession ??= new McpSession({
+    label: 'guest',
+    control: { call: controlCall },
+    send: (message) => kernel?.postMessage({ type: 'mcp.reply', line: JSON.stringify(message) }),
+  });
+  return guestSession;
+}
+
+/** One tool call's worth of service-worker work; see `control.ts`. */
+async function controlCall(method: string, args?: Record<string, unknown>): Promise<unknown> {
+  const reply = await chrome.runtime.sendMessage({ type: 'control.call', method, args: args ?? {} });
+  if (!reply) throw new Error('the service worker did not answer');
+  if (reply.ok !== true) throw new Error(reply.error ?? 'the tool failed');
+  return reply.value ?? null;
+}
 
 function onPanel(port: chrome.runtime.Port, message: PanelMessage): void {
   if (message.type === 'attach') {
@@ -186,6 +239,9 @@ function onKernel(message: KernelMessage): void {
       memoryMiB = message.memoryMiB;
       ready = true;
       for (const port of attached) sendReady(port);
+      break;
+    case 'mcp.request':
+      guestAgent().receive(message.line);
       break;
     case 'output': {
       const text = decoder.decode(message.chunk, { stream: true });
@@ -281,6 +337,9 @@ function fail(message: string): void {
 function reset(): void {
   kernel?.terminate();
   kernel = null;
+  // The next guest gets a fresh file bridge and a session with no memories.
+  guestSession?.close();
+  guestSession = null;
   mirror?.dispose();
   mirror = null;
   serializer = null;

@@ -9,6 +9,7 @@
 import { F_RO, type BlockDevice } from 'unkernel/web';
 import type { BootSettings } from '../../src/vm/settings';
 import { bootGuest, type Guest } from '../../src/vm/session';
+import { installHostBridge, type HostBridge } from './mcp/host-fs';
 
 type MainMessage =
   | { type: 'boot'; size: { cols: number; rows: number }; boot: BootSettings; distroUrl: string }
@@ -17,7 +18,9 @@ type MainMessage =
   | { type: 'file'; name: string; bytes: Uint8Array }
   | { type: 'sync'; id: number }
   | { type: 'shutdown'; id: number }
-  | { type: 'wipe'; id: number };
+  | { type: 'wipe'; id: number }
+  /** One JSON-RPC reply for `/mnt/host/mcp/res`, from the offscreen document. */
+  | { type: 'mcp.reply'; line: string };
 
 const post = (message: unknown): void =>
   (globalThis as unknown as { postMessage(message: unknown): void }).postMessage(message);
@@ -49,6 +52,7 @@ class ImageDisk implements BlockDevice {
 }
 
 let guest: Guest | null = null;
+let bridge: HostBridge | null = null;
 let statsTimer: ReturnType<typeof setInterval> | null = null;
 
 globalThis.addEventListener('message', async (event: MessageEvent<MainMessage>) => {
@@ -67,7 +71,16 @@ globalThis.addEventListener('message', async (event: MessageEvent<MainMessage>) 
         },
         data.size,
         data.boot,
-        { worker: false, distro: new ImageDisk(image), reload: () => {} },
+        {
+          worker: false,
+          distro: new ImageDisk(image),
+          reload: () => {},
+          // MCP over files: the guest writes `mcp/req`, the offscreen document's
+          // server answers, and this thread appends to `mcp/res`.
+          watchHost: (host) => {
+            bridge = installHostBridge(host, post);
+          },
+        },
       );
       post({ type: 'ready', memoryMiB: guest.memoryMiB });
       statsTimer = setInterval(() => {
@@ -77,6 +90,11 @@ globalThis.addEventListener('message', async (event: MessageEvent<MainMessage>) 
     } catch (error) {
       post({ type: 'error', message: error instanceof Error ? error.message : String(error) });
     }
+    return;
+  }
+
+  if (data.type === 'mcp.reply') {
+    bridge?.reply(data.line);
     return;
   }
 

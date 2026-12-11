@@ -158,6 +158,11 @@ try {
   await app.waitForScreen('(default) · #reload to apply', BOOT_BUDGET_MS);
   check('#config default restores the build CPUs', true);
 
+  // The browser tools live in the extension's offscreen host, not here.
+  await app.type('#mcp tools\n');
+  await app.waitForScreen('ship with the Chrome extension', BOOT_BUDGET_MS);
+  check('#mcp says where the browser tools live', true);
+
   check('no page errors', app.pageErrors.length === 0, app.pageErrors.join(' | ').slice(0, 300));
 } finally {
   await app.close();
