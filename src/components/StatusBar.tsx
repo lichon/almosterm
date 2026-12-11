@@ -49,7 +49,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   <div className="status-bar">
     <div className="status-bar__item">
       <span className={`status-bar__dot status-bar__dot--${state}`} />
-      <span className="status-bar__label">guest:</span>
       <span className="status-bar__value">alpine</span>
     </div>
     {stats && state === 'ready' && (
